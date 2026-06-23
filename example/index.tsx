@@ -2,7 +2,7 @@ import "./style.css";
 import * as THREE from "three";
 import ReactDOM from "react-dom/client";
 import { Canvas } from "@react-three/fiber";
-import Experience from "../example/Experience";
+import Experience from "./Experience";
 import { Suspense } from "react";
 
 const root = ReactDOM.createRoot(document.querySelector("#root")!);

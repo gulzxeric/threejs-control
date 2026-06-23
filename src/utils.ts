@@ -1,9 +1,1 @@
-/*!
- * Ecctrl
- * https://github.com/pmndrs/ecctrl
- *
- * SPDX-FileCopyrightText: 2023-2026 Erdong Chen
- * SPDX-License-Identifier: MIT
- */
-
-export { createSlerpVec3, dynamicCurve, remap } from "./shared/Math";
+export { slerpVec3, decayFn, remap } from "./shared/Math";

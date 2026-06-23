@@ -1,18 +1,6 @@
-/*!
- * Ecctrl
- * https://github.com/pmndrs/ecctrl
- *
- * SPDX-FileCopyrightText: 2023-2026 Erdong Chen
- * SPDX-License-Identifier: MIT
- */
-
-export { EcctrlAnimationStateController } from "./EcctrlAnimationStateController";
-export type { EcctrlAnimationStateControllerProps } from "./EcctrlAnimationStateController";
-export { resolveEcctrlAnimationState } from "./resolveAnimationState";
-export { useEcctrlAnimationStore } from "./useEcctrlAnimationStore";
-export type { EcctrlAnimationStoreState } from "./useEcctrlAnimationStore";
-export type {
-  EcctrlAnimationState,
-  EcctrlAnimationStateContext,
-  EcctrlAnimationStateResolver,
-} from "./types";
+export { AnimCtrl } from "./EcctrlAnimationStateController";
+export type { AnimCtrlProps } from "./EcctrlAnimationStateController";
+export { resolve } from "./resolveAnimationState";
+export { useAnim } from "./useEcctrlAnimationStore";
+export type { AnimStore } from "./useEcctrlAnimationStore";
+export type { Anim, AnimCtx, AnimFn } from "./types";

@@ -1,28 +1,18 @@
-/*!
- * Ecctrl
- * https://github.com/pmndrs/ecctrl
- *
- * SPDX-FileCopyrightText: 2023-2026 Erdong Chen
- * SPDX-License-Identifier: MIT
- */
+import type { AnimFn } from "./types";
 
-import type { EcctrlAnimationStateResolver } from "./types";
-
-export const resolveEcctrlAnimationState: EcctrlAnimationStateResolver = ({
-  isOnGround,
+export const resolve: AnimFn = ({
+  onGround,
   wasOnGround,
-  isFalling,
-  isMoving,
-  runActive,
-  jumpActive,
+  falling,
+  moving,
+  sprint,
+  jump,
 }) => {
-  if (jumpActive && wasOnGround) return "JUMP_START";
-
-  if (isOnGround) {
+  if (jump && wasOnGround) return "JUMP_START";
+  if (onGround) {
     if (!wasOnGround) return "JUMP_LAND";
-    if (!isMoving) return "IDLE";
-    return runActive ? "RUN" : "WALK";
+    if (!moving) return "IDLE";
+    return sprint ? "RUN" : "WALK";
   }
-
-  return isFalling ? "JUMP_FALL" : "JUMP_IDLE";
+  return falling ? "JUMP_FALL" : "JUMP_IDLE";
 };

@@ -2,12 +2,12 @@ import { KeyboardControls } from "@react-three/drei";
 import { Physics, RigidBody } from "@react-three/rapier";
 import Lights from "./Lights";
 import { useEffect, useRef, useState } from "react";
-import { TimeControl } from "../src/time";
+import { TimeCtrl } from "../src/time";
 import EcctrlWrapper from "./EcctrlWrapper";
 import * as THREE from "three";
 
 export default function Experience() {
-  const EcctrlKeyboardMap = [
+  const keyMap = [
     { name: "W", keys: ["KeyW"] },
     { name: "S", keys: ["KeyS"] },
     { name: "A", keys: ["KeyA"] },
@@ -33,13 +33,12 @@ export default function Experience() {
       <Lights />
 
       <Physics debug={false} timeStep="vary" gravity={[0, -9.81, 0]} paused>
-        <TimeControl paused={pausedPhysics} timeScale={timeScale} />
+        <TimeCtrl paused={pausedPhysics} timeScale={timeScale} />
 
-        <KeyboardControls map={EcctrlKeyboardMap}>
+        <KeyboardControls map={keyMap}>
           <EcctrlWrapper paused={pausedPhysics} timeScale={timeScale} />
         </KeyboardControls>
 
-        {/* 地面 */}
         <RigidBody type="fixed" friction={1}>
           <mesh receiveShadow position={[0, -0.05, 0]}>
             <boxGeometry args={[200, 0.1, 200]} />
@@ -47,14 +46,11 @@ export default function Experience() {
           </mesh>
         </RigidBody>
 
-        {/* 参考建筑：几组方块 */}
         <RigidBody type="fixed">
-          {/* 前方高墙 */}
           <mesh castShadow receiveShadow position={[0, 3, -15]}>
             <boxGeometry args={[8, 6, 1]} />
             <meshStandardMaterial color="#b0c4de" />
           </mesh>
-          {/* 右侧台阶 */}
           <mesh castShadow receiveShadow position={[12, 0.5, 0]}>
             <boxGeometry args={[4, 1, 4]} />
             <meshStandardMaterial color="#c8d8e8" />
@@ -67,12 +63,10 @@ export default function Experience() {
             <boxGeometry args={[4, 3, 4]} />
             <meshStandardMaterial color="#a8b8c8" />
           </mesh>
-          {/* 左侧坡道 */}
           <mesh castShadow receiveShadow position={[-12, 1.5, 0]} rotation={[0, 0, Math.PI / 12]}>
             <boxGeometry args={[6, 0.3, 8]} />
             <meshStandardMaterial color="#d0d8e0" />
           </mesh>
-          {/* 后方柱子群 */}
           {[-4, 0, 4].map((x, i) =>
             [-4, 0, 4].map((z, j) => (
               <mesh key={`${i}-${j}`} castShadow receiveShadow position={[x, 2 + i * 0.5, 15 + z]}>
@@ -81,7 +75,6 @@ export default function Experience() {
               </mesh>
             ))
           )}
-          {/* 散布小方块（可交互参考物） */}
           {[
             [5, 0.5, 8],
             [-6, 0.5, -5],

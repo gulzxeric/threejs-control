@@ -1,25 +1,17 @@
-/*!
- * Ecctrl
- * https://github.com/pmndrs/ecctrl
- *
- * SPDX-FileCopyrightText: 2023-2026 Erdong Chen
- * SPDX-License-Identifier: MIT
- */
-
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
 
-export interface ButtonStoreState {
-  buttons: Record<string, boolean>;
-  setButtonActive: (id: string, active: boolean) => void;
-  resetAllButtons: () => void;
+export interface BtnStore {
+  btns: Record<string, boolean>;
+  press: (id: string, v: boolean) => void;
+  clear: () => void;
 }
 
-export const useButtonStore = /* @__PURE__ */ create(
-  /* @__PURE__ */ subscribeWithSelector<ButtonStoreState>((set) => ({
-    buttons: {},
-    setButtonActive: (id, active) =>
-      set((state) => ({ buttons: { ...state.buttons, [id]: active } })),
-    resetAllButtons: () => set(() => ({ buttons: {} })),
+export const useBtn = /* @__PURE__ */ create(
+  /* @__PURE__ */ subscribeWithSelector<BtnStore>((set) => ({
+    btns: {},
+    press: (id, v) =>
+      set((s) => ({ btns: { ...s.btns, [id]: v } })),
+    clear: () => set({ btns: {} }),
   }))
 );

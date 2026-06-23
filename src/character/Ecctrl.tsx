@@ -1,1273 +1,656 @@
-/*!
- * Ecctrl
- * https://github.com/pmndrs/ecctrl
- *
- * SPDX-FileCopyrightText: 2023-2026 Erdong Chen
- * SPDX-License-Identifier: MIT
- */
-
 import * as THREE from "three";
 import { useFrame, useThree } from "@react-three/fiber";
-import { RigidBody, CapsuleCollider, useRapier, type RapierRigidBody, type RigidBodyProps, type RapierCollider, } from "@react-three/rapier";
+import {
+  RigidBody, CapsuleCollider, useRapier,
+  type RapierRigidBody, type RigidBodyProps, type RapierCollider,
+} from "@react-three/rapier";
 import React, { useRef, useMemo, type ReactNode, forwardRef, useImperativeHandle, useCallback, useEffect } from "react";
 import { QueryFilterFlags, type Collider, type ColliderShapeCastHit, type RayColliderIntersection } from "@dimforge/rapier3d-compat";
 import { clamp } from "three/src/math/MathUtils.js";
-import { useCustomGravity } from "../gravity/useCustomGravity";
-import { bakeCurveLUT, evaluateCurveLUT, type CurveData } from "../curves/CurveLUT";
-import { createSlerpVec3 } from "../shared/Math";
-import type { EcctrlUserDataType, ForwardRefComponent } from "../shared/types";
-import type { MovementInput, ReadonlyMovementInput } from "./types";
-import * as COLOR from "../shared/constants/Color";
+import { useGrav } from "../gravity/useCustomGravity";
+import { bake, evalLUT, type Def, type LUT } from "../curves/CurveLUT";
+import { slerpVec3 } from "../shared/Math";
+import type { UserData, FwdRef } from "../shared/types";
+import type { CharCmd, RoCharCmd } from "./types";
+import * as C from "../shared/constants/Color";
 
-const DEFAULT_CURVE_DATA: CurveData = { points: [{ x: 0, y: 0, r_out: 0 }, { x: 0.5, y: 0, r_in: 0, r_out: 0 }, { x: 1, y: 1, r_in: 0 }] }
-const Ecctrl: ForwardRefComponent<EcctrlProps, EcctrlHandle> = /* @__PURE__ */ forwardRef<
-  EcctrlHandle,
-  EcctrlProps
->(({
-  children,
-  debug = false,
-  enable = true,
+const DEF_CURVE: Def = {
+  pts: [
+    { x: 0, y: 0, ro: 0 },
+    { x: 0.5, y: 0, ri: 0, ro: 0 },
+    { x: 1, y: 1, ri: 0 },
+  ],
+};
 
-  // Character setups
-  capsuleHalfHeight = 0.3,
-  capsuleRadius = 0.3,
-
-  // Forward direction setups
-  lockForward = false,
-  useCustomForward = false,
-  useCharacterUpAxis = false,
-
-  // Custom gravity setups
-  enableCustomGravity = false,
-  gravityDirLerpSpeed = 6,
-
-  // Base control setups
-  maxWalkVel = 2,
-  maxRunVel = 5,
-  accDeltaTime = 0.2,
-  decDeltaTime = 0.2,
-  rejectVelFactor = 1,
-  moveImpulsePointOffset = 0.5,
-  jumpVel = 5,
-  jumpDuration = 0.1, // in seconds
-  slopeJumpFactor = 0,
-  airDragFactor = 0.1,
-  slideGripFactor = 0.5,
-  fallingGravityScale = 3,
-  fallingMaxVel = 20,
-  enableToggleRun = true,
-
-  // Floating Ray setups
-  groundDetection = "shapeCast",
-  slopeMaxAngle = Math.PI / 2.5, // in rad
-  floatHeight = 0.2,
-  rayOriginOffest = -capsuleHalfHeight,
-  rayHitForgiveness = 0.28,
-  rayLength = capsuleRadius + 1,
-  rayRadius = capsuleRadius / 2,
-  springK = 80,
-  dampingC = 6,
-
-  // AutoBalance setups
-  autoBalance = true,
-  autoBalanceSpringK = 0.5,
-  autoBalanceDampingC = 0.03,
-  autoBalanceSpringOnY = 0.08,
-  autoBalanceDampingOnY = 0.006,
-
-  // Moving platform setups
-  followPlatform = true,
-  massRatioFallOffCurveData = DEFAULT_CURVE_DATA,
-  applyCounterMass = true,
-  applyCounterJumpImp = true,
-  counterJumpImpFactor = 1,
-  applyCounterMoveImp = true,
-  counterMoveImpFactor = 1,
-
-  // Other rigibody props from parent
+const Ctrl: FwdRef<CtrlProps, CtrlHandle> = /* @__PURE__ */ forwardRef<CtrlHandle, CtrlProps>(({
+  children, debug = false, enable = true,
+  capHalf = 0.3, capR = 0.3,
+  lockFwd = false, useCustomFwd = false, useCharUp = false,
+  enableCustomG = false, gravLerp = 6,
+  maxWalk = 2, maxRun = 5, accDt = 0.2, decDt = 0.2, rejectVel = 1,
+  impOff = 0.5, jumpVel = 5, jumpDur = 0.1, slopeJump = 0,
+  airDrag = 0.1, slideGrip = 0.5, fallGrav = 3, fallMaxVel = 20,
+  toggleRun = true,
+  groundMode = "shapeCast", slopeMax = Math.PI / 2.5,
+  floatH = 0.2, rayOff = -capHalf, rayForgive = 0.28,
+  rayLen = capR + 1, rayR = capR / 2, springK = 80, dampC = 6,
+  autoBal = true, balK = 0.5, balD = 0.03, balY = 0.08, balYD = 0.006,
+  followPlat = true, massCurveDef = DEF_CURVE,
+  applyMass = true, applyJump = true, jumpFactor = 1,
+  applyMove = true, moveFactor = 1,
   ...props
 }, ref) => {
-  /**
-   * Rapier preset
-   */
   const { rapier, world } = useRapier();
-
-  /**
-   * Threejs preset
-   */
   const { camera } = useThree();
 
-  /**
-   * User controls setup
-   */
-  // Input state preset
-  const movementState = useRef<MovementInput>({ forward: false, backward: false, leftward: false, rightward: false, joystick: { x: 0, y: 0 }, run: false, jump: false })
-  // Keypress state preset
-  const jumpElapsedTime = useRef<number>(0)
-  const jumpActive = useRef<boolean>(false)
-  const canJumpAgain = useRef<boolean>(true)
-  const runActive = useRef<boolean>(false)
-  const canRunAgain = useRef<boolean>(false)
+  const cmd = useRef<CharCmd>({ fwd: false, bwd: false, left: false, right: false, stick: { x: 0, y: 0 }, run: false, jump: false });
+  const jumpT = useRef(0);
+  const jumping = useRef(false);
+  const jumpOk = useRef(true);
+  const sprint = useRef(false);
+  const sprintToggle = useRef(false);
 
-  /**
-   * Character collider/model preset
-   */
-  const fixedZero = useMemo(() => new THREE.Vector3(0, 0, 0), [])
-  const fixedOrigin = useMemo(() => new THREE.Vector3(0, 0, 0), [])
-  const fixedXAxis = useMemo(() => new THREE.Vector3(1, 0, 0), [])
-  const fixedYAxis = useMemo(() => new THREE.Vector3(0, 1, 0), [])
-  const fixedZAxis = useMemo(() => new THREE.Vector3(0, 0, 1), [])
-  const characterRef = useRef<RapierRigidBody>(null)
-  const characterYAxis = useRef<THREE.Vector3>(new THREE.Vector3(0, 1, 0));
-  const characterXAxis = useRef<THREE.Vector3>(new THREE.Vector3(1, 0, 0));
-  const characterZAxis = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 1));
-  const characterColliderRef = useRef<RapierCollider>(null);
-  const setMovement = useCallback((movement: MovementInput) => {
-    if (movement.forward !== undefined) movementState.current.forward = movement.forward;
-    if (movement.backward !== undefined) movementState.current.backward = movement.backward;
-    if (movement.leftward !== undefined) movementState.current.leftward = movement.leftward;
-    if (movement.rightward !== undefined) movementState.current.rightward = movement.rightward;
-    if (movement.joystick) {
-      movementState.current.joystick!.x = movement.joystick.x;
-      movementState.current.joystick!.y = movement.joystick.y;
-    }
-    if (movement.run !== undefined) movementState.current.run = movement.run;
-    if (movement.jump !== undefined) movementState.current.jump = movement.jump;
-  }, [])
-  const setLockForward = useCallback((lock: boolean) => isLockForward.current = lock, []);
-  const setForwardDir = useCallback((dir: THREE.Vector3) => forwardDirection.current.copy(dir), [])
-  useImperativeHandle(ref, () => ({
-    get body() { return characterRef.current! },
-    get collider() { return characterColliderRef.current! },
-    get upAxis() { return upAxis.current },
-    get gravityDir() { return gravityDir.current },
-    get gravityMag() { return referenceGravityMag.current },
-    get currPos() { return currentPos.current },
-    get currQuat() { return currentQuat.current },
-    get currLinVel() { return currentVel.current },
-    get currAngVel() { return currentAngVel.current },
-    get input() { return movementState.current },
-    get inputDir() { return inputDir.current },
-    get movingDirection() { return movingDirection.current },
-    get relativeVel() { return relativeVel.current },
-    get relativeVelOnPlane() { return relativeVelOnPlane.current },
-    get relativeVelOnUp() { return relativeVelOnUp.current },
-    get moveImpulse() { return moveImpulse.current },
-    get floatingImpulse() { return floatingImpulse.current },
-    get dragFrictionImpulse() { return dragFrictionImpulse.current },
-    get bodyXAxis() { return characterXAxis.current },
-    get bodyYAxis() { return characterYAxis.current },
-    get bodyZAxis() { return characterZAxis.current },
-    get standCollider() { return rayHitBody.current },
-    get standPoint() { return standingPoint.current },
-    get standNormal() { return actualSlopeNormalVec.current },
-    get isOnGround() { return isOnGround.current },
-    get isFalling() { return isFalling.current },
-    get isOnPlatform() { return isOnMovingObject.current },
-    get slopeAngle() { return slopeAngleInFront.current },
-    get actualSlopeAngle() { return actualSlopeAngle.current },
-    get standFriction() { return standingPointFriction.current },
-    get slideFriction() { return slideFrictionCoef.current },
-    get isMoving() { return inputDir.current.lengthSq() > 1e-6 },
-    get moveSpeed() { return relativeVelOnPlane.current.length() },
-    get verticalSpeed() { return relativeVelOnUp.current.dot(referenceUpAxis) },
-    get runActive() { return runActive.current },
-    get jumpActive() { return jumpActive.current },
-    get lockForward() { return isLockForward.current },
-    get turnOnYQuat() { return turnOnYQuat.current },
-    setMovement,
-    setLockForward,
-    setForwardDir,
-  }), []);
+  const zero = useMemo(() => new THREE.Vector3(), []);
+  const xA = useMemo(() => new THREE.Vector3(1, 0, 0), []);
+  const yA = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const zA = useMemo(() => new THREE.Vector3(0, 0, 1), []);
+  const body = useRef<RapierRigidBody>(null);
+  const bUp = useRef(new THREE.Vector3(0, 1, 0));
+  const bRight = useRef(new THREE.Vector3(1, 0, 0));
+  const bFwd = useRef(new THREE.Vector3(0, 0, 1));
+  const coll = useRef<RapierCollider>(null);
 
-  /**
-   * Gravity controls preset
-   */
-  const gravityField = useCustomGravity((state) => state.gravityField)
-  const applyGravityField = useCustomGravity((state) => state.applyGravityField)
-  const isZeroGravity = useRef<boolean>(false)
-  const upAxis = useRef<THREE.Vector3>(new THREE.Vector3());
-  const referenceUpAxis = useMemo(() => useCharacterUpAxis ? characterYAxis.current : upAxis.current, [useCharacterUpAxis])
-  const referenceGravity = useRef<THREE.Vector3>(new THREE.Vector3());
-  const referenceGravityMag = useRef<number>(0);
-  const referenceGravityDir = useRef<THREE.Vector3>(new THREE.Vector3());
-  const gravityDir = useRef<THREE.Vector3>(new THREE.Vector3());
-  const slerpRef = useRef(createSlerpVec3());
+  const setCmd = useCallback((i: CharCmd) => {
+    if (i.fwd !== undefined) cmd.current.fwd = i.fwd;
+    if (i.bwd !== undefined) cmd.current.bwd = i.bwd;
+    if (i.left !== undefined) cmd.current.left = i.left;
+    if (i.right !== undefined) cmd.current.right = i.right;
+    if (i.stick) { cmd.current.stick!.x = i.stick.x; cmd.current.stick!.y = i.stick.y; }
+    if (i.run !== undefined) cmd.current.run = i.run;
+    if (i.jump !== undefined) cmd.current.jump = i.jump;
+  }, []);
 
-  /**
-   * Controls preset
-   */
-  const relativeVel = useRef<THREE.Vector3>(new THREE.Vector3());
-  const relativeVelOnPlane = useRef<THREE.Vector3>(new THREE.Vector3());
-  const relativeVelOnUp = useRef<THREE.Vector3>(new THREE.Vector3());
-  const currentPos = useRef<THREE.Vector3>(new THREE.Vector3());
-  const currentVel = useRef<THREE.Vector3>(new THREE.Vector3());
-  const currentVelOnPlane = useRef<THREE.Vector3>(new THREE.Vector3());
-  const currentVelOnUp = useRef<THREE.Vector3>(new THREE.Vector3());
-  const currentAngVel = useRef<THREE.Vector3>(new THREE.Vector3());
-  const currentAngVelOnPlane = useRef<THREE.Vector3>(new THREE.Vector3());
-  const currentAngVelOnUp = useRef<THREE.Vector3>(new THREE.Vector3());
-  const currentQuat = useRef<THREE.Quaternion>(new THREE.Quaternion());
-  // Balance/turning feature preset
-  const balanceCrossAxis = useRef<THREE.Vector3>(new THREE.Vector3());
-  const turnCrossAxis = useRef<THREE.Vector3>(new THREE.Vector3());
-  const turnOnYAxis = useRef<THREE.Vector3>(new THREE.Vector3());
-  const turnOnYQuat = useRef<THREE.Quaternion>(new THREE.Quaternion());
-  // Movement feature preset
-  const isLockForward = useRef<boolean>(lockForward);
-  const forwardDirection = useRef<THREE.Vector3>(new THREE.Vector3());
-  const camRightDirection = useRef<THREE.Vector3>(new THREE.Vector3());
-  const rightwardDirection = useRef<THREE.Vector3>(new THREE.Vector3());
-  const inputDir = useRef<THREE.Vector3>(new THREE.Vector3());
-  const lastInputDir = useRef<THREE.Vector3>(new THREE.Vector3());
-  const baseImpulse = useRef<THREE.Vector3>(new THREE.Vector3());
-  const moveImpulse = useRef<THREE.Vector3>(new THREE.Vector3());
-  const moveImpulsePoint = useRef<THREE.Vector3>(new THREE.Vector3());
-  const moveImpulseToGround = useRef<THREE.Vector3>(new THREE.Vector3());
-  const movingDirection = useRef<THREE.Vector3>(new THREE.Vector3());
-  const movingDirCrossAxis = useRef<THREE.Vector3>(new THREE.Vector3());
-  const wantToMoveVel = useRef<THREE.Vector3>(new THREE.Vector3());
-  const rejectVel = useRef<THREE.Vector3>(new THREE.Vector3());
-  // Jump feature preset
-  const isOnGround = useRef<boolean>(false)
-  const jumpDirection = useRef<THREE.Vector3>(new THREE.Vector3());
-  const jumpVelocityVec = useRef<THREE.Vector3>(new THREE.Vector3());
-  const jumpImpulseToGround = useRef<THREE.Vector3>(new THREE.Vector3());
-  // Fall preset
-  const isFalling = useRef<boolean>(false)
-  const initialGravityScale = useRef(props.gravityScale ?? 1)
-  // Friction preset
-  const dragFrictionImpulse = useRef<THREE.Vector3>(new THREE.Vector3());
+  const locked = useRef(lockFwd);
+  const setLock = useCallback((v: boolean) => (locked.current = v), []);
+  const fwdCustom = useRef(new THREE.Vector3());
+  const setFwd = useCallback((v: THREE.Vector3) => fwdCustom.current.copy(v), []);
 
-  /**
-   * Floating shape ray preset
-   */
-  const springDistVec = useRef<THREE.Vector3>(new THREE.Vector3())
-  const dampingVelVec = useRef<THREE.Vector3>(new THREE.Vector3())
-  const floatingForce = useRef<THREE.Vector3>(new THREE.Vector3())
-  const floatingImpulse = useRef<THREE.Vector3>(new THREE.Vector3())
-  const rayOrigin = useRef<THREE.Vector3>(new THREE.Vector3())
-  const groundHitOrigin = useRef<THREE.Vector3>(new THREE.Vector3())
-  const rayDirection = useRef<THREE.Vector3>(new THREE.Vector3())
-  const rayShape = useMemo(() => new rapier.Ball(rayRadius), [rayRadius])
-  // const rayShape = useMemo(() => new rapier.Cylinder(rayRadius, rayRadius), [rayRadius])
-  const shapeRayHit = useRef<ColliderShapeCastHit>(null)
-  const rayHit = useRef<RayColliderIntersection>(null)
-  const rayCast = useMemo(() => new rapier.Ray(rayOrigin.current, rayDirection.current), [])
-  const castRayHit = useRef<RayColliderIntersection>(null)
-  const castShapeHit = useRef<ColliderShapeCastHit>(null)
-  const groundHitDistance = useRef<number>(0)
-  const groundFloatingDistance = useRef<number>(0)
-  const rayHitBody = useRef<RapierRigidBody>(null)
-  // Reset ray hit when ground detection method changes to prevent stale hit data
+  const { fn: gravFn, apply: applyGrav } = useGrav();
+  const noG = useRef(false);
+  const up = useRef(new THREE.Vector3());
+  const refUp = useMemo(() => useCharUp ? bUp.current : up.current, [useCharUp]);
+  const gRef = useRef(new THREE.Vector3());
+  const gMag = useRef(0);
+  const gDir = useRef(new THREE.Vector3());
+  const gTgt = useRef(new THREE.Vector3());
+  const slerp = useRef(slerpVec3());
+
+  const rVel = useRef(new THREE.Vector3());
+  const rVelH = useRef(new THREE.Vector3());
+  const rVelV = useRef(new THREE.Vector3());
+  const p = useRef(new THREE.Vector3());
+  const lv = useRef(new THREE.Vector3());
+  const lvH = useRef(new THREE.Vector3());
+  const lvV = useRef(new THREE.Vector3());
+  const av = useRef(new THREE.Vector3());
+  const avH = useRef(new THREE.Vector3());
+  const avV = useRef(new THREE.Vector3());
+  const q = useRef(new THREE.Quaternion());
+  const balAx = useRef(new THREE.Vector3());
+  const tAx = useRef(new THREE.Vector3());
+  const tYA = useRef(new THREE.Vector3());
+  const tYQ = useRef(new THREE.Quaternion());
+
+  const fwdV = useRef(new THREE.Vector3());
+  const camR = useRef(new THREE.Vector3());
+  const rVec = useRef(new THREE.Vector3());
+  const inp = useRef(new THREE.Vector3());
+  const last = useRef(new THREE.Vector3());
+  const bImp = useRef(new THREE.Vector3());
+  const mImp = useRef(new THREE.Vector3());
+  const mPt = useRef(new THREE.Vector3());
+  const mToG = useRef(new THREE.Vector3());
+  const mDir = useRef(new THREE.Vector3());
+  const mCross = useRef(new THREE.Vector3());
+  const wVel = useRef(new THREE.Vector3());
+  const rVel_ = useRef(new THREE.Vector3());
+  const onGnd = useRef(false);
+  const jDir = useRef(new THREE.Vector3());
+  const jVec = useRef(new THREE.Vector3());
+  const jToG = useRef(new THREE.Vector3());
+  const fall = useRef(false);
+  const initG = useRef(props.gravityScale ?? 1);
+  const dFric = useRef(new THREE.Vector3());
+
+  const sDist = useRef(new THREE.Vector3());
+  const dVel = useRef(new THREE.Vector3());
+  const fForce = useRef(new THREE.Vector3());
+  const fImp = useRef(new THREE.Vector3());
+  const rOrg = useRef(new THREE.Vector3());
+  const gHitOrg = useRef(new THREE.Vector3());
+  const rDir = useRef(new THREE.Vector3());
+  const rShape = useMemo(() => new rapier.Ball(rayR), [rayR]);
+  const sHit = useRef<ColliderShapeCastHit>(null);
+  const rHit = useRef<RayColliderIntersection>(null);
+  const rCast = useMemo(() => new rapier.Ray(rOrg.current, rDir.current), []);
+  const cHit = useRef<RayColliderIntersection>(null);
+  const cShapeHit = useRef<ColliderShapeCastHit>(null);
+  const gDist = useRef(0);
+  const fDist = useRef(0);
+  const hBody = useRef<RapierRigidBody>(null);
+
   useEffect(() => {
-    if (groundDetection === "rayCast") shapeRayHit.current = null
-    else rayHit.current = null
-  }, [groundDetection])
+    if (groundMode === "rayCast") sHit.current = null;
+    else rHit.current = null;
+  }, [groundMode]);
 
-  /**
-   * Slope detection preset
-   */
-  const slopeAngleInFront = useRef<number>(0)
-  const actualSlopeAngle = useRef<number>(0)
-  const actualSlopeNormalVec = useRef<THREE.Vector3>(new THREE.Vector3())
+  const sFront = useRef(0);
+  const aSlope = useRef(0);
+  const sNorm = useRef(new THREE.Vector3());
 
-  /**
-   * Standing platform preset
-   */
-  const massRatio = useRef<number>(1)
-  const isOnMovingObject = useRef<boolean>(false)
-  const slideFrictionCoef = useRef<number>(0);
-  const standingPointFriction = useRef<number>(0);
-  const standingPoint = useRef<THREE.Vector3>(new THREE.Vector3())
-  const characterMassImpulse = useRef<THREE.Vector3>(new THREE.Vector3())
-  const movingObjectPosition = useRef<THREE.Vector3>(new THREE.Vector3())
-  const movingObjectVelocity = useRef<THREE.Vector3>(new THREE.Vector3())
-  const movingObjectVelocityOnPlane = useRef<THREE.Vector3>(new THREE.Vector3())
-  const movingObjectVelocityOnUp = useRef<THREE.Vector3>(new THREE.Vector3())
-  const movingObjectLinearVelocity = useRef<THREE.Vector3>(new THREE.Vector3())
-  const movingObjectAngularVelocity = useRef<THREE.Vector3>(new THREE.Vector3())
-  const movingObjectAngularVelocityValue = useRef<number>(0);
-  const movingObjectAngularVelocityAxis = useRef<THREE.Vector3>(new THREE.Vector3())
-  const distanceFromCharacterToObjectPoint = useRef<THREE.Vector3>(new THREE.Vector3())
-  const movingObjectAngvelToLinvel = useRef<THREE.Vector3>(new THREE.Vector3())
-  const massRatioFallOffCurve = useMemo(() => bakeCurveLUT(massRatioFallOffCurveData.points, massRatioFallOffCurveData.samples ?? 50), [massRatioFallOffCurveData]);
+  const mRatio = useRef(1);
+  const onMov = useRef(false);
+  const sFric = useRef(0);
+  const stFric = useRef(0);
+  const stPt = useRef(new THREE.Vector3());
+  const cMass = useRef(new THREE.Vector3());
+  const mObjPos = useRef(new THREE.Vector3());
+  const mObjVel = useRef(new THREE.Vector3());
+  const mObjVelH = useRef(new THREE.Vector3());
+  const mObjVelV = useRef(new THREE.Vector3());
+  const mObjLV = useRef(new THREE.Vector3());
+  const mObjAV = useRef(new THREE.Vector3());
+  const mObjAVM = useRef(0);
+  const mObjAA = useRef(new THREE.Vector3());
+  const dChar = useRef(new THREE.Vector3());
+  const mObjATL = useRef(new THREE.Vector3());
+  const mCurve = useMemo(() => bake(massCurveDef.pts, massCurveDef.samples ?? 50), [massCurveDef]);
 
-  /**
-   * Debug indicators preset
-   */
-  // Look forward indicator
-  const forwardIndicatorRef = useRef<THREE.Group>(null)
-  const forwardIndicatorMatrix = useRef<THREE.Matrix4>(new THREE.Matrix4())
-  // Want to move indicator
-  const moveIndicatorRef = useRef<THREE.Group>(null)
-  const moveIndicatorMatrix = useRef<THREE.Matrix4>(new THREE.Matrix4())
-  // Floating shape caset indicator
-  const rayStartRef = useRef<THREE.Mesh>(null)
-  const rayEndRef = useRef<THREE.Mesh>(null)
-  const rayTriggerRef = useRef<THREE.Mesh>(null)
-  const rayStableRef = useRef<THREE.Mesh>(null)
-  const standingPointRef = useRef<THREE.Mesh>(null)
-  // Axis helper points
-  const xAxisPointRef = useRef<THREE.Mesh>(null)
-  const yAxisPointRef = useRef<THREE.Mesh>(null)
-  const zAxisPointRef = useRef<THREE.Mesh>(null)
-  // Arrow helper: current moving velocity
-  const currVelArrowRef = useRef<THREE.ArrowHelper>(null)
-  const currVelDir = useRef<THREE.Vector3>(new THREE.Vector3());
+  const fwdIRef = useRef<THREE.Group>(null);
+  const fwdMat = useRef(new THREE.Matrix4());
+  const movIRef = useRef<THREE.Group>(null);
+  const movMat = useRef(new THREE.Matrix4());
+  const raySRef = useRef<THREE.Mesh>(null);
+  const rayERef = useRef<THREE.Mesh>(null);
+  const rayTRef = useRef<THREE.Mesh>(null);
+  const rayStRef = useRef<THREE.Mesh>(null);
+  const stPRef = useRef<THREE.Mesh>(null);
+  const xPRef = useRef<THREE.Mesh>(null);
+  const yPRef = useRef<THREE.Mesh>(null);
+  const zPRef = useRef<THREE.Mesh>(null);
+  const vARef = useRef<THREE.ArrowHelper>(null);
+  const vDir = useRef(new THREE.Vector3());
 
-  // Debug indicators geo/mat/mesh
-  const debugAssets = useMemo(() => {
+  const dbg = useMemo(() => {
     if (!debug) return null;
-
     return {
-      forwardRingGeo: new THREE.RingGeometry(capsuleRadius * 2, capsuleRadius * 2.1, 32),
-      forwardPointerGeo: new THREE.PlaneGeometry(capsuleRadius / 2, capsuleRadius / 2),
-      forwardIndicatorMat: new THREE.MeshBasicMaterial({ color: COLOR.EC_AZURE, side: THREE.DoubleSide }),
-
-      rayCastGeo: new THREE.CircleGeometry(groundDetection === "rayCast" ? rayRadius / 2 : rayRadius, 12),
-      rayCastMat: new THREE.MeshBasicMaterial({ color: COLOR.EC_PURPLE, side: THREE.DoubleSide, transparent: true, opacity: 0.5 }),
-      standingGeo: new THREE.OctahedronGeometry(rayRadius / 2, 3),
-      standingMat: new THREE.MeshBasicMaterial({ color: COLOR.EC_MED_PURPLE, transparent: true, opacity: 0.5 }),
-
-      movePointerGeo: new THREE.OctahedronGeometry(capsuleRadius / 3, 0),
-      moveRingGeo: new THREE.RingGeometry(capsuleRadius * 1.5, capsuleRadius * 2, 32),
-      moveIndicatorMat: new THREE.MeshBasicMaterial({ color: COLOR.EC_BLUE, side: THREE.DoubleSide, transparent: true, opacity: 0.5 }),
-
-      modelPointerGeo: new THREE.OctahedronGeometry(capsuleRadius / 3, 0),
-      modelRingGeo: new THREE.RingGeometry(capsuleRadius * 1, capsuleRadius * 1.5, 32),
-      modelCapGeo: new THREE.SphereGeometry(capsuleRadius, 12, 8, 0, Math.PI, 0),
-      modelIndicatorMat: new THREE.MeshBasicMaterial({ color: COLOR.EC_CORNFLOWER_BLUE, side: THREE.DoubleSide, transparent: true, opacity: 0.5 }),
-      modelCapMat: new THREE.MeshBasicMaterial({ color: COLOR.EC_CORNFLOWER_BLUE, transparent: true, opacity: 0.5 }),
-
-      xAxisPointMat: new THREE.MeshBasicMaterial({ color: COLOR.EC_GREEN, transparent: true, opacity: 1 }),
-      yAxisPointMat: new THREE.MeshBasicMaterial({ color: COLOR.EC_BLUE, transparent: true, opacity: 1 }),
-      zAxisPointMat: new THREE.MeshBasicMaterial({ color: COLOR.EC_RED, transparent: true, opacity: 1 }),
+      rFwd: new THREE.RingGeometry(capR * 2, capR * 2.1, 32),
+      pFwd: new THREE.PlaneGeometry(capR / 2, capR / 2),
+      mFwd: new THREE.MeshBasicMaterial({ color: C.AZURE, side: THREE.DoubleSide }),
+      circ: groundMode === "rayCast" ? new THREE.CircleGeometry(rayR / 2, 12) : new THREE.CircleGeometry(rayR, 12),
+      mRay: new THREE.MeshBasicMaterial({ color: C.PURPLE, side: THREE.DoubleSide, transparent: true, opacity: 0.5 }),
+      oct: new THREE.OctahedronGeometry(rayR / 2, 3),
+      mSt: new THREE.MeshBasicMaterial({ color: C.MED_PURPLE, transparent: true, opacity: 0.5 }),
+      octM: new THREE.OctahedronGeometry(capR / 3, 0),
+      rMov: new THREE.RingGeometry(capR * 1.5, capR * 2, 32),
+      mMov: new THREE.MeshBasicMaterial({ color: C.BLUE, side: THREE.DoubleSide, transparent: true, opacity: 0.5 }),
+      mX: new THREE.MeshBasicMaterial({ color: C.GREEN }),
+      mY: new THREE.MeshBasicMaterial({ color: C.BLUE }),
+      mZ: new THREE.MeshBasicMaterial({ color: C.RED }),
     };
-  }, [debug, capsuleRadius, rayRadius, groundDetection]);
+  }, [debug, capR, rayR, groundMode]);
 
-  // debugAssets clean up when unmount
-  useEffect(() => {
-    return () => {
-      if (!debugAssets) return;
-      for (const key in debugAssets) {
-        const item = debugAssets[key as keyof typeof debugAssets];
-        if ("dispose" in item && typeof item.dispose === "function") {
-          item.dispose();
-        }
-      }
-    };
-  }, [debugAssets]);
+  useEffect(() => () => {
+    if (!dbg) return;
+    for (const k in dbg) { const v = dbg[k as keyof typeof dbg]; if ("dispose" in v && typeof v.dispose === "function") v.dispose(); }
+  }, [dbg]);
 
-  /**
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   */
-  /**
-   * Update character collider/model info function
-   */
-  const updateCharacterInfo = useCallback((body: RapierRigidBody) => {
-    currentPos.current.copy(body.translation());
-    currentQuat.current.copy(body.rotation())
+  const syncB = useCallback((b: RapierRigidBody) => {
+    p.current.copy(b.translation());
+    q.current.copy(b.rotation());
+    bUp.current.set(0, 1, 0).applyQuaternion(q.current);
+    bRight.current.set(1, 0, 0).applyQuaternion(q.current);
+    bFwd.current.set(0, 0, 1).applyQuaternion(q.current);
+    lv.current.copy(b.linvel());
+    lvH.current.copy(lv.current).projectOnPlane(refUp);
+    lvV.current.copy(lv.current).projectOnVector(refUp);
+    av.current.copy(b.angvel());
+    avH.current.copy(av.current).projectOnPlane(bUp.current);
+    avV.current.copy(av.current).projectOnVector(bUp.current);
+  }, [refUp]);
 
-    characterYAxis.current.set(0, 1, 0).applyQuaternion(currentQuat.current);
-    characterXAxis.current.set(1, 0, 0).applyQuaternion(currentQuat.current);
-    characterZAxis.current.set(0, 0, 1).applyQuaternion(currentQuat.current);
-
-    currentVel.current.copy(body.linvel())
-    currentVelOnPlane.current.copy(currentVel.current).projectOnPlane(referenceUpAxis)
-    currentVelOnUp.current.copy(currentVel.current).projectOnVector(referenceUpAxis)
-
-    currentAngVel.current.copy(body.angvel())
-    currentAngVelOnPlane.current.copy(currentAngVel.current).projectOnPlane(characterYAxis.current)
-    currentAngVelOnUp.current.copy(currentAngVel.current).projectOnVector(characterYAxis.current)
-  }, [referenceUpAxis])
-
-  /**
-   * Camera project and forward direction function
-   */
-  const updateForwardDirection = useCallback(() => {
-    if (!useCustomForward) {
-      camera.getWorldDirection(forwardDirection.current)
-      camRightDirection.current.crossVectors(forwardDirection.current, camera.up).normalize();
-      forwardDirection.current.crossVectors(referenceUpAxis, camRightDirection.current);
-      rightwardDirection.current.crossVectors(forwardDirection.current, referenceUpAxis).normalize();
+  const updFwd = useCallback(() => {
+    if (!useCustomFwd) {
+      camera.getWorldDirection(fwdV.current);
+      camR.current.crossVectors(fwdV.current, camera.up).normalize();
+      fwdV.current.crossVectors(refUp, camR.current);
+      rVec.current.crossVectors(fwdV.current, refUp).normalize();
     } else {
-      forwardDirection.current.projectOnPlane(referenceUpAxis).normalize();
-      rightwardDirection.current.crossVectors(forwardDirection.current, referenceUpAxis).normalize();
+      fwdV.current.projectOnPlane(refUp).normalize();
+      rVec.current.crossVectors(fwdV.current, refUp).normalize();
     }
-  }, [useCustomForward, referenceUpAxis])
+  }, [useCustomFwd, refUp]);
 
-  /**
-   * User input function
-   */
-  const setInputDirection = useCallback((dir: MovementInput) => {
-    // Reset inputDir.current
-    inputDir.current.set(0, 0, 0)
-    // Handle joystick analog input (if available)
-    if (dir.joystick && (dir.joystick.x !== 0 || dir.joystick.y !== 0)) {
-      inputDir.current
-        .addScaledVector(forwardDirection.current, dir.joystick.y)
-        .addScaledVector(rightwardDirection.current, dir.joystick.x)
+  const applyCmd = useCallback((d: CharCmd) => {
+    inp.current.set(0, 0, 0);
+    if (d.stick && (d.stick.x !== 0 || d.stick.y !== 0)) {
+      inp.current.addScaledVector(fwdV.current, d.stick.y).addScaledVector(rVec.current, d.stick.x);
     } else {
-      // Apply input direction on to forward direction
-      if (dir.forward) inputDir.current.add(forwardDirection.current)
-      if (dir.backward) inputDir.current.sub(forwardDirection.current)
-      if (dir.leftward) inputDir.current.sub(rightwardDirection.current)
-      if (dir.rightward) inputDir.current.add(rightwardDirection.current)
+      if (d.fwd) inp.current.add(fwdV.current);
+      if (d.bwd) inp.current.sub(fwdV.current);
+      if (d.left) inp.current.sub(rVec.current);
+      if (d.right) inp.current.add(rVec.current);
     }
-    // Normalize inputDir
-    inputDir.current.normalize()
-  }, [])
+    inp.current.normalize();
+  }, []);
 
-  /**
-   * Character moving function
-   */
-  const moveCharacter = useCallback((body: RapierRigidBody, run: boolean, fpsCorr: number) => {
-    /**
-     * Setup moving direction base on inputDir and slopeAngleInFront
-     */
-    movingDirCrossAxis.current.crossVectors(inputDir.current, referenceUpAxis)
-    movingDirection.current.copy(inputDir.current).applyAxisAngle(movingDirCrossAxis.current, slopeAngleInFront.current)
+  const move = useCallback((b: RapierRigidBody, sprint: boolean, fps: number) => {
+    mCross.current.crossVectors(inp.current, refUp);
+    mDir.current.copy(inp.current).applyAxisAngle(mCross.current, sFront.current);
+    wVel.current.copy(rVelH.current).projectOnVector(inp.current);
+    rVel_.current.copy(rVelH.current).sub(wVel.current).multiplyScalar(onGnd.current ? rejectVel : 0);
+    const mult = b.mass() * clamp(accDt, 0, 1) * (onGnd.current ? sFric.current : airDrag) * (aSlope.current > slopeMax ? airDrag : 1);
+    bImp.current.copy(mDir.current).multiplyScalar(sprint ? maxRun : maxWalk).sub(rVelH.current);
+    mImp.current.copy(bImp.current).sub(rVel_.current).multiplyScalar(mult);
+    mPt.current.copy(p.current).addScaledVector(bUp.current, impOff);
+    b.applyImpulseAtPoint(mImp.current.multiplyScalar(fps), mPt.current, true);
+    if (applyMove && hBody.current && onGnd.current && hBody.current.bodyType() === 0) {
+      mToG.current.copy(bImp.current).multiplyScalar(mult * mRatio.current * moveFactor).negate();
+      hBody.current.applyImpulseAtPoint(mToG.current.multiplyScalar(fps), stPt.current, true);
+    } else mToG.current.set(0, 0, 0);
+  }, [refUp, rejectVel, maxRun, maxWalk, accDt, airDrag, slopeMax, impOff, applyMove, moveFactor]);
 
-    /**
-     * Setup rejection velocity
-     */
-    wantToMoveVel.current.copy(relativeVelOnPlane.current).projectOnVector(inputDir.current);
-    rejectVel.current.copy(relativeVelOnPlane.current).sub(wantToMoveVel.current).multiplyScalar(isOnGround.current ? rejectVelFactor : 0)
+  const updGrav = useCallback((b: RapierRigidBody) => {
+    if (enableCustomG) {
+      gRef.current.copy(gravFn(p.current));
+      if (!onGnd.current) applyGrav(b, world.timestep);
+    } else gRef.current.copy(world.gravity);
+    gMag.current = gRef.current.length();
+    gTgt.current.copy(gRef.current).normalize();
+    if (gTgt.current.lengthSq() === 0) gTgt.current.copy(bUp.current).negate();
+    gDir.current.copy(slerpRef.current(gDir.current, gTgt.current, 1 - Math.exp(-gravLerp * world.timestep), bRight.current));
+    up.current.copy(gDir.current).negate();
+  }, [enableCustomG, gravLerp, gravFn, applyGrav]);
 
-    /**
-     * Calculate required moving impulse: I = m * Δv
-     * If it's on a moving/rotating platform, apply platform velocity to Δv accordingly
-     * Also, apply reject velocity when character is moving opposite of it's moving direction
-     */
-    const multiplier = body.mass() * clamp(accDeltaTime, 0, 1) * (isOnGround.current ? slideFrictionCoef.current : airDragFactor) * (actualSlopeAngle.current > slopeMaxAngle ? airDragFactor : 1)
-    baseImpulse.current
-      .copy(movingDirection.current)
-      .multiplyScalar(run ? maxRunVel : maxWalkVel)
-      .sub(relativeVelOnPlane.current)
-    moveImpulse.current
-      .copy(baseImpulse.current)
-      .sub(rejectVel.current)
-      .multiplyScalar(multiplier)
+  const balance = useCallback((b: RapierRigidBody, fps: number) => {
+    balAx.current.crossVectors(bUp.current, up.current);
+    const t = balAx.current.multiplyScalar(balK).sub(avH.current.multiplyScalar(balD));
+    b.applyTorqueImpulse(t.multiplyScalar(fps), false);
+  }, [balK, balD]);
 
-    // Move character at proper direction and impulse
-    moveImpulsePoint.current.copy(currentPos.current).addScaledVector(characterYAxis.current, moveImpulsePointOffset)
-    body.applyImpulseAtPoint(moveImpulse.current.multiplyScalar(fpsCorr), moveImpulsePoint.current, true);
+  const turn = useCallback((b: RapierRigidBody, dir: THREE.Vector3, fps: number) => {
+    tAx.current.crossVectors(bFwd.current, dir);
+    let d = clamp(bFwd.current.dot(dir), -1, 1);
+    if (Math.abs(d) < 1e-10) d = 0;
+    const a = Math.atan2(tAx.current.dot(bUp.current), d);
+    const t = tYA.current.copy(bUp.current).multiplyScalar(a * balY).sub(avV.current.multiplyScalar(balYD));
+    b.applyTorqueImpulse(t.multiplyScalar(fps), false);
+  }, [balY, balYD]);
 
-    // Apply oppsite moving impulse to the standing point
-    // Body type 0 is rigid body, body type 1 is fixed body, body type 2 is kinematic body
-    if (applyCounterMoveImp && rayHitBody.current && isOnGround.current && rayHitBody.current.bodyType() === 0) {
-      moveImpulseToGround.current.copy(baseImpulse.current).multiplyScalar(multiplier * massRatio.current * counterMoveImpFactor).negate()
-      rayHitBody.current.applyImpulseAtPoint(moveImpulseToGround.current.multiplyScalar(fpsCorr), standingPoint.current, true)
-    } else {
-      moveImpulseToGround.current.set(0, 0, 0)
-    }
-  }, [referenceUpAxis, rejectVelFactor, maxRunVel, maxWalkVel, accDeltaTime, airDragFactor, slopeMaxAngle, moveImpulsePointOffset, applyCounterMoveImp, counterMoveImpFactor])
+  const rFilter = useCallback((coll: Collider) => {
+    const ud = coll.parent?.()?.userData as UserData | undefined;
+    return !(ud?.ecctrl?.excludeRay || ud?.ecctrl?.excludeCharacterRay);
+  }, []);
 
-  /**
-   * Update gravity/upAxis direction and value
-   */
-  const updateGravityInfo = useCallback((body: RapierRigidBody) => {
-    if (enableCustomGravity) {
-      referenceGravity.current.copy(gravityField(currentPos.current))
-      // Apply custom gravity
-      if (!isOnGround.current) applyGravityField(body, world.timestep)
-    } else {
-      referenceGravity.current.copy(world.gravity)
-    }
+  const findWalk = useCallback((b: RapierRigidBody, maxD: number) => {
+    cHit.current = null;
+    rCast.origin = rOrg.current; rCast.dir = rDir.current;
+    world.intersectionsWithRay(rCast, maxD, false, (hit) => {
+      const a = sNorm.current.copy(hit.normal).angleTo(refUp);
+      if (a < slopeMax && (!cHit.current || hit.timeOfImpact < cHit.current.timeOfImpact)) cHit.current = hit;
+      return true;
+    }, QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, b, rFilter);
+    const sel = cHit.current as RayColliderIntersection | null;
+    if (!sel) return false;
+    rHit.current = sel;
+    hBody.current = sel.collider.parent();
+    sNorm.current.copy(sel.normal);
+    aSlope.current = sNorm.current.angleTo(refUp);
+    gDist.current = sel.timeOfImpact;
+    fDist.current = rayR * 2 + floatH;
+    gHitOrg.current.copy(rOrg.current);
+    stFric.current = sel.collider.friction() ?? 0;
+    return true;
+  }, [rCast, refUp, slopeMax, rFilter, rayR, floatH]);
 
-    referenceGravityMag.current = referenceGravity.current.length()
-    referenceGravityDir.current.copy(referenceGravity.current).normalize()
-    if (referenceGravityDir.current.lengthSq() === 0) referenceGravityDir.current.copy(characterYAxis.current).negate() // prevent NaN when gravity is zero, just set it to opposite of character up axis
-    gravityDir.current.copy(slerpRef.current(gravityDir.current, referenceGravityDir.current, 1 - Math.exp(-gravityDirLerpSpeed * world.timestep), characterXAxis.current))
-    upAxis.current.copy(gravityDir.current).negate()
-  }, [enableCustomGravity, gravityDirLerpSpeed, gravityField, applyGravityField])
-
-  /**
-   * Character auto balance function
-   */
-  const autoBalanceCharacter = useCallback((body: RapierRigidBody, fpsCorr: number) => {
-    balanceCrossAxis.current.crossVectors(characterYAxis.current, upAxis.current);
-    const torque = balanceCrossAxis.current.multiplyScalar(autoBalanceSpringK).sub(currentAngVelOnPlane.current.multiplyScalar(autoBalanceDampingC));
-    body.applyTorqueImpulse(torque.multiplyScalar(fpsCorr), false);
-  }, [autoBalanceSpringK, autoBalanceDampingC])
-
-  /**
-   * Character turning function
-   */
-  const turnCharacter = useCallback((body: RapierRigidBody, direction: THREE.Vector3, fpsCorr: number) => {
-    turnCrossAxis.current.crossVectors(characterZAxis.current, direction);
-    let dot = clamp(characterZAxis.current.dot(direction), -1, 1);
-    if (Math.abs(dot) < 1e-10) dot = 0 // prevent dot=-0
-    const angle = Math.atan2(turnCrossAxis.current.dot(characterYAxis.current), dot);
-    const torque = turnOnYAxis.current.copy(characterYAxis.current).multiplyScalar(angle * autoBalanceSpringOnY).sub(currentAngVelOnUp.current.multiplyScalar(autoBalanceDampingOnY));
-    body.applyTorqueImpulse(torque.multiplyScalar(fpsCorr), false);
-  }, [autoBalanceSpringOnY, autoBalanceDampingOnY])
-
-  /**
-   * Character floating function
-   */
-  const ecctrlRayFilter = useCallback((collider: Collider) => {
-    const userData = collider.parent?.()?.userData as EcctrlUserDataType | undefined
-    return !(userData?.ecctrl?.excludeRay || userData?.ecctrl?.excludeCharacterRay)
-  }, [])
-
-  const findWalkableCenterRayHit = useCallback((body: RapierRigidBody, maxDistance: number) => {
-    castRayHit.current = null
-    rayCast.origin = rayOrigin.current
-    rayCast.dir = rayDirection.current
-
-    // Scan center ray for walkable hit
-    world.intersectionsWithRay(
-      rayCast,
-      maxDistance,
-      false,
-      (hit) => {
-        const slopeAngle = actualSlopeNormalVec.current.copy(hit.normal).angleTo(referenceUpAxis)
-        if (slopeAngle < slopeMaxAngle && (!castRayHit.current || hit.timeOfImpact < castRayHit.current.timeOfImpact)) {
-          castRayHit.current = hit
-        }
-        return true
-      },
-      QueryFilterFlags.EXCLUDE_SENSORS,
-      undefined,
-      undefined,
-      body,
-      ecctrlRayFilter
-    )
-
-    const selectedRayHit = castRayHit.current as RayColliderIntersection | null
-    if (!selectedRayHit) return false
-
-    rayHit.current = selectedRayHit
-    rayHitBody.current = selectedRayHit.collider.parent()
-    actualSlopeNormalVec.current.copy(selectedRayHit.normal)
-    actualSlopeAngle.current = actualSlopeNormalVec.current.angleTo(referenceUpAxis)
-    groundHitDistance.current = selectedRayHit.timeOfImpact
-    groundFloatingDistance.current = rayRadius * 2 + floatHeight
-    groundHitOrigin.current.copy(rayOrigin.current)
-    standingPointFriction.current = selectedRayHit.collider.friction() ?? 0
-    return true
-  }, [rayCast, referenceUpAxis, slopeMaxAngle, ecctrlRayFilter, rayRadius, floatHeight])
-
-  const floatCharacter = useCallback((body: RapierRigidBody) => {
-    // Update floating ray origin and direction
-    rayOrigin.current.copy(currentPos.current).addScaledVector(characterYAxis.current, rayOriginOffest)
-    rayDirection.current.copy(referenceUpAxis).negate()
-    // Reset previous hit state
-    rayHit.current = null
-    shapeRayHit.current = null
-    rayHitBody.current = null
-
-    // RayCast ground detection
-    if (groundDetection === "rayCast") {
-      rayCast.origin = rayOrigin.current
-      rayCast.dir = rayDirection.current
-      castRayHit.current = world.castRayAndGetNormal(
-        rayCast,
-        rayLength,
-        false,
-        QueryFilterFlags.EXCLUDE_SENSORS,
-        undefined,
-        undefined,
-        body,
-        ecctrlRayFilter
-      )
-
-      if (castRayHit.current) {
-        actualSlopeNormalVec.current.copy(castRayHit.current.normal)
-        actualSlopeAngle.current = actualSlopeNormalVec.current.angleTo(referenceUpAxis)
-        // Use first walkable ray hit
-        if (actualSlopeAngle.current < slopeMaxAngle) {
-          rayHit.current = castRayHit.current
-          rayHitBody.current = castRayHit.current.collider.parent()
-          groundHitOrigin.current.copy(rayOrigin.current)
-          groundHitDistance.current = castRayHit.current.timeOfImpact
-          groundFloatingDistance.current = rayRadius * 2 + floatHeight
-          standingPointFriction.current = castRayHit.current.collider.friction() ?? 0
-        }
-        // Ignore steep hit and scan center ray below
-        else findWalkableCenterRayHit(body, rayLength)
-      }
-    }
-    // ShapeCast ground detection
-    else if (groundDetection === "shapeCast") {
-      castShapeHit.current = world.castShape(
-        rayOrigin.current,
-        body.rotation(),
-        rayDirection.current,
-        rayShape,
-        0,
-        rayLength,
-        false,
-        QueryFilterFlags.EXCLUDE_SENSORS,
-        undefined,
-        undefined,
-        body,
-        ecctrlRayFilter
-      );
-
-      if (castShapeHit.current) {
-        actualSlopeNormalVec.current.copy(castShapeHit.current.normal1);
-        actualSlopeAngle.current = actualSlopeNormalVec.current.angleTo(referenceUpAxis);
-        // Use first walkable shape hit
-        if (actualSlopeAngle.current < slopeMaxAngle) {
-          shapeRayHit.current = castShapeHit.current
-          groundHitOrigin.current.copy(rayOrigin.current)
-          rayHitBody.current = castShapeHit.current.collider.parent()
-          groundHitDistance.current = castShapeHit.current.time_of_impact
-          groundFloatingDistance.current = rayRadius + floatHeight
-          standingPointFriction.current = castShapeHit.current.collider.friction() ?? 0
-        } else {
-          // Ignore steep hit and scan center ray below
-          findWalkableCenterRayHit(body, rayLength + rayRadius)
-        }
-      }
-    }
-
-    // Update ground contact state
-    if (rayHitBody.current) {
-      isOnGround.current = groundHitDistance.current < groundFloatingDistance.current + rayHitForgiveness
-
-      if (isOnGround.current) {
-        // Retrieve actual standing point
-        if (rayHit.current) standingPoint.current.copy(groundHitOrigin.current).addScaledVector(rayDirection.current, groundHitDistance.current)
-        else if (shapeRayHit.current) standingPoint.current.copy(shapeRayHit.current.witness1)
-      } else {
-        standingPointFriction.current = 0
+  const float = useCallback((b: RapierRigidBody) => {
+    rOrg.current.copy(p.current).addScaledVector(bUp.current, rayOff);
+    rDir.current.copy(refUp).negate();
+    rHit.current = null; sHit.current = null; hBody.current = null;
+    if (groundMode === "rayCast") {
+      rCast.origin = rOrg.current; rCast.dir = rDir.current;
+      cHit.current = world.castRayAndGetNormal(rCast, rayLen, false, QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, b, rFilter);
+      if (cHit.current) {
+        sNorm.current.copy(cHit.current.normal);
+        aSlope.current = sNorm.current.angleTo(refUp);
+        if (aSlope.current < slopeMax) {
+          rHit.current = cHit.current; hBody.current = cHit.current.collider.parent();
+          gHitOrg.current.copy(rOrg.current); gDist.current = cHit.current.timeOfImpact;
+          fDist.current = rayR * 2 + floatH; stFric.current = cHit.current.collider.friction() ?? 0;
+        } else findWalk(b, rayLen);
       }
     } else {
-      rayHitBody.current = null
-      isOnGround.current = false
-      actualSlopeAngle.current = 0
-      slopeAngleInFront.current = 0
-      standingPointFriction.current = 0
-    }
-  }, [rayOriginOffest, referenceUpAxis, groundDetection, rayCast, rayShape, rayLength, rayRadius, floatHeight, rayHitForgiveness, slopeMaxAngle, ecctrlRayFilter, findWalkableCenterRayHit])
-
-  const applyFloatingForce = useCallback((body: RapierRigidBody) => {
-    const hasGroundHit = rayHit.current || shapeRayHit.current
-    if (!hasGroundHit || !isOnGround.current) {
-      floatingImpulse.current.set(0, 0, 0)
-      return
-    }
-
-    springDistVec.current.copy(referenceUpAxis).multiplyScalar(groundFloatingDistance.current - groundHitDistance.current)
-    dampingVelVec.current.copy(relativeVel.current).projectOnVector(referenceUpAxis);
-    floatingForce.current.subVectors(springDistVec.current.multiplyScalar(springK), dampingVelVec.current.multiplyScalar(dampingC))
-    floatingImpulse.current.copy(floatingForce.current).multiplyScalar(world.timestep); // Convert force to impulse: I = F * dt (already multiply timestep, no need to apply fpsCorr again)
-    // During jump startup, keep support force but skip downward adhesion that can cancel slow-motion jumps.
-    if (jumpActive.current && floatingImpulse.current.dot(referenceUpAxis) < 0) floatingImpulse.current.set(0, 0, 0)
-    if (!body.isSleeping()) body.applyImpulse(floatingImpulse.current, false);
-  }, [referenceUpAxis, springK, dampingC])
-
-  /**
-   * Character mass on standing collider
-   */
-  const applyMassOnStandCollider = useCallback((body: RapierRigidBody) => {
-    // Body type 0 is rigid body, body type 1 is fixed body, body type 2 is kinematic body
-    if (!rayHitBody.current || rayHitBody.current.bodyType() !== 0 || !isOnGround.current) return
-    // Apply opposite force to standing object
-    const impulseMag = Math.max(-floatingImpulse.current.dot(upAxis.current), 0)
-    const weightMag = body.mass() * referenceGravityMag.current * world.timestep // I = F * dt = m * g * dt
-    // Gravity is not applied when onGround, so impulseMag is 0 at stable condition, need to apply a constant weightMag
-    characterMassImpulse.current.copy(gravityDir.current).multiplyScalar(Math.max(impulseMag, weightMag) * massRatio.current)
-    if (applyCounterMass) rayHitBody.current.applyImpulseAtPoint(characterMassImpulse.current, standingPoint.current, true);
-  }, [applyCounterMass])
-
-  /**
-   * Friction on character function
-   */
-  const applyFriction = useCallback((body: RapierRigidBody, fpsCorr: number) => {
-    if (!rayHitBody.current || !isOnGround.current) return
-    // Calculate friction coefficient    
-    slideFrictionCoef.current = clamp((standingPointFriction.current + slideGripFactor) * 0.5, 0, 1)
-    // Apply friction impulse, I = m * Δv * frictionCoef    
-    dragFrictionImpulse.current.copy(relativeVelOnPlane.current).negate().multiplyScalar(body.mass() * slideFrictionCoef.current * clamp(decDeltaTime, 0, 1))
-    body.applyImpulse(dragFrictionImpulse.current.multiplyScalar(fpsCorr), false);
-  }, [slideGripFactor])
-
-  /**
-   * Slope detect function
-   */
-  const slopeDetect = useCallback(() => {
-    const hasGroundHit = rayHit.current || shapeRayHit.current
-    if (hasGroundHit) {
-      // Actual slope angle from upAxis
-      actualSlopeAngle.current = actualSlopeNormalVec.current.angleTo(referenceUpAxis);
-      if (isOnGround.current) {
-        // Slope angle in front of character moving direction
-        slopeAngleInFront.current = -Math.asin(actualSlopeNormalVec.current.dot(inputDir.current))
-      } else {
-        slopeAngleInFront.current = 0
+      cShapeHit.current = world.castShape(rOrg.current, b.rotation(), rDir.current, rShape, 0, rayLen, false, QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, b, rFilter);
+      if (cShapeHit.current) {
+        sNorm.current.copy(cShapeHit.current.normal1);
+        aSlope.current = sNorm.current.angleTo(refUp);
+        if (aSlope.current < slopeMax) {
+          sHit.current = cShapeHit.current; gHitOrg.current.copy(rOrg.current);
+          hBody.current = cShapeHit.current.collider.parent();
+          gDist.current = cShapeHit.current.time_of_impact;
+          fDist.current = rayR + floatH; stFric.current = cShapeHit.current.collider.friction() ?? 0;
+        } else findWalk(b, rayLen + rayR);
       }
+    }
+    if (hBody.current) {
+      onGnd.current = gDist.current < fDist.current + rayForgive;
+      if (onGnd.current) {
+        if (rHit.current) stPt.current.copy(gHitOrg.current).addScaledVector(rDir.current, gDist.current);
+        else if (sHit.current) stPt.current.copy(sHit.current.witness1);
+      } else stFric.current = 0;
     } else {
-      actualSlopeAngle.current = 0;
-      slopeAngleInFront.current = 0
+      hBody.current = null; onGnd.current = false; aSlope.current = 0; sFront.current = 0; stFric.current = 0;
     }
-  }, [referenceUpAxis])
+  }, [rayOff, refUp, groundMode, rCast, rShape, rayLen, rayR, floatH, rayForgive, slopeMax, rFilter, findWalk]);
 
-  /**
-   * Falling detect function
-   */
-  const fallDetect = useCallback(() => {
-    isFalling.current = (currentVelOnUp.current.dot(upAxis.current) < 0 && !isOnGround.current) ? true : false
-  }, [])
+  const applyFloat = useCallback((b: RapierRigidBody) => {
+    const has = rHit.current || sHit.current;
+    if (!has || !onGnd.current) { fImp.current.set(0, 0, 0); return; }
+    sDist.current.copy(refUp).multiplyScalar(fDist.current - gDist.current);
+    dVel.current.copy(rVel.current).projectOnVector(refUp);
+    fForce.current.subVectors(sDist.current.multiplyScalar(springK), dVel.current.multiplyScalar(dampC));
+    fImp.current.copy(fForce.current).multiplyScalar(world.timestep);
+    if (jumping.current && fImp.current.dot(refUp) < 0) fImp.current.set(0, 0, 0);
+    if (!b.isSleeping()) b.applyImpulse(fImp.current, false);
+  }, [refUp, springK, dampC]);
 
-  /**
-   * Zero gravity detect function
-   */
-  const zeroGravityDetect = useCallback(() => {
-    isZeroGravity.current = referenceGravityMag.current === 0
-  }, [])
+  const applyMassF = useCallback((b: RapierRigidBody) => {
+    if (!hBody.current || hBody.current.bodyType() !== 0 || !onGnd.current) return;
+    const i = Math.max(-fImp.current.dot(up.current), 0);
+    const w = b.mass() * gMag.current * world.timestep;
+    cMass.current.copy(gDir.current).multiplyScalar(Math.max(i, w) * mRatio.current);
+    if (applyMass) hBody.current.applyImpulseAtPoint(cMass.current, stPt.current, true);
+  }, [applyMass]);
 
-  /**
-   * Detect if character is on a moving object
-   */
-  const isOnMovingObjectDetect = useCallback((body: RapierRigidBody) => {
-    // Body type 0 is rigid body, body type 1 is fixed body, body type 2 is kinematic body
-    if (followPlatform && rayHitBody.current && isOnGround.current && (rayHitBody.current.bodyType() === 0 || rayHitBody.current.bodyType() === 2)) {
-      isOnMovingObject.current = true;
+  const applyFric = useCallback((b: RapierRigidBody, fps: number) => {
+    if (!hBody.current || !onGnd.current) return;
+    sFric.current = clamp((stFric.current + slideGrip) * 0.5, 0, 1);
+    dFric.current.copy(rVelH.current).negate().multiplyScalar(b.mass() * sFric.current * clamp(decDt, 0, 1));
+    b.applyImpulse(dFric.current.multiplyScalar(fps), false);
+  }, [slideGrip]);
 
-      // Find the proper rigid body mass ratio
-      if (rayHitBody.current.bodyType() === 0) {
-        const ratio = clamp(rayHitBody.current.mass() / Math.max(body.mass(), 1e-6), 0, 1)
-        massRatio.current = evaluateCurveLUT(ratio, massRatioFallOffCurve);
-      } else {
-        massRatio.current = 1
-      }
+  const detSlope = useCallback(() => {
+    const has = rHit.current || sHit.current;
+    if (has) {
+      aSlope.current = sNorm.current.angleTo(refUp);
+      sFront.current = onGnd.current ? -Math.asin(sNorm.current.dot(inp.current)) : 0;
+    } else { aSlope.current = 0; sFront.current = 0; }
+  }, [refUp]);
 
-      // Calculate distance between character and moving object
-      movingObjectPosition.current.copy(rayHitBody.current.worldCom())
-      distanceFromCharacterToObjectPoint.current.copy(currentPos.current).sub(movingObjectPosition.current);
-      // Moving object linear velocity
-      movingObjectLinearVelocity.current.copy(rayHitBody.current.linvel())
-      // Moving object angular velocity
-      movingObjectAngularVelocity.current.copy(rayHitBody.current.angvel())
-      // Combine object linear velocity and angular velocity to movingObjectVelocity
-      movingObjectAngvelToLinvel.current.crossVectors(movingObjectAngularVelocity.current, distanceFromCharacterToObjectPoint.current)
-      movingObjectVelocity.current.copy(movingObjectLinearVelocity.current).addScaledVector(movingObjectAngvelToLinvel.current, massRatio.current)
-      movingObjectVelocityOnPlane.current.copy(movingObjectVelocity.current).projectOnPlane(referenceUpAxis)
-      movingObjectVelocityOnUp.current.copy(movingObjectVelocity.current).projectOnVector(referenceUpAxis)
+  const detFall = useCallback(() => { fall.current = lvV.current.dot(up.current) < 0 && !onGnd.current; }, []);
+  const detZero = useCallback(() => { noG.current = gMag.current === 0; }, []);
 
-      // Compute moving object angular velocity turn quaternion
-      movingObjectAngularVelocityValue.current = movingObjectAngularVelocity.current.length()
-      movingObjectAngularVelocityAxis.current.copy(movingObjectAngularVelocity.current).normalize()
-      turnOnYQuat.current.setFromAxisAngle(movingObjectAngularVelocityAxis.current, movingObjectAngularVelocityValue.current * world.timestep)
+  const detMov = useCallback((b: RapierRigidBody) => {
+    if (followPlat && hBody.current && onGnd.current && (hBody.current.bodyType() === 0 || hBody.current.bodyType() === 2)) {
+      onMov.current = true;
+      if (hBody.current.bodyType() === 0) mRatio.current = evalLUT(clamp(hBody.current.mass() / Math.max(b.mass(), 1e-6), 0, 1), mCurve);
+      else mRatio.current = 1;
+      mObjPos.current.copy(hBody.current.worldCom());
+      dChar.current.copy(p.current).sub(mObjPos.current);
+      mObjLV.current.copy(hBody.current.linvel());
+      mObjAV.current.copy(hBody.current.angvel());
+      mObjATL.current.crossVectors(mObjAV.current, dChar.current);
+      mObjVel.current.copy(mObjLV.current).addScaledVector(mObjATL.current, mRatio.current);
+      mObjVelH.current.copy(mObjVel.current).projectOnPlane(refUp);
+      mObjVelV.current.copy(mObjVel.current).projectOnVector(refUp);
+      mObjAVM.current = mObjAV.current.length();
+      mObjAA.current.copy(mObjAV.current).normalize();
+      tYQ.current.setFromAxisAngle(mObjAA.current, mObjAVM.current * world.timestep);
     } else {
-      isOnMovingObject.current = false;
-      movingObjectVelocity.current.set(0, 0, 0);
-      movingObjectVelocityOnPlane.current.set(0, 0, 0)
-      movingObjectVelocityOnUp.current.set(0, 0, 0)
-      turnOnYQuat.current.identity()
-      massRatio.current = 1
+      onMov.current = false; mObjVel.current.set(0, 0, 0); mObjVelH.current.set(0, 0, 0); mObjVelV.current.set(0, 0, 0);
+      tYQ.current.identity(); mRatio.current = 1;
     }
-  }, [followPlatform, referenceUpAxis, massRatioFallOffCurve])
+  }, [followPlat, refUp, mCurve]);
 
-  /**
-   * Compute ray hit point relative velocity
-   */
-  const computeRelativeVelocity = useCallback(() => {
-    relativeVel.current.copy(currentVel.current)
-    relativeVelOnPlane.current.copy(currentVelOnPlane.current)
-    relativeVelOnUp.current.copy(currentVelOnUp.current)
-    if (isOnMovingObject.current && followPlatform) {
-      relativeVel.current.sub(movingObjectVelocity.current)
-      relativeVelOnPlane.current.sub(movingObjectVelocityOnPlane.current)
-      relativeVelOnUp.current.sub(movingObjectVelocityOnUp.current)
+  const calcRel = useCallback(() => {
+    rVel.current.copy(lv.current); rVelH.current.copy(lvH.current); rVelV.current.copy(lvV.current);
+    if (onMov.current && followPlat) {
+      rVel.current.sub(mObjVel.current); rVelH.current.sub(mObjVelH.current); rVelV.current.sub(mObjVelV.current);
     }
-  }, [followPlatform])
+  }, [followPlat]);
 
-  /**
-   * Character jump up impulse function
-   */
-  const applyJumpImpulse = useCallback((body: RapierRigidBody) => {
-    jumpDirection.current.copy(referenceUpAxis).addScaledVector(actualSlopeNormalVec.current, slopeJumpFactor).normalize()
-    jumpVelocityVec.current.copy(relativeVelOnPlane.current).add(movingObjectVelocity.current).addScaledVector(jumpDirection.current, jumpVel)
-    body.setLinvel(jumpVelocityVec.current, true);
-    // Apply oppsite impulse to ground
-    if (applyCounterJumpImp && rayHitBody.current && rayHitBody.current.bodyType() === 0) {
-      // jumpImpulseToGround.current.copy(characterMassImpulse.current).multiplyScalar(massRatio.current * counterJumpImpFactor)
-      jumpImpulseToGround.current.copy(jumpDirection.current).multiplyScalar(-body.mass() * jumpVel * massRatio.current * counterJumpImpFactor)
-      rayHitBody.current.applyImpulseAtPoint(jumpImpulseToGround.current, standingPoint.current, true);
+  const doJump = useCallback((b: RapierRigidBody) => {
+    jDir.current.copy(refUp).addScaledVector(sNorm.current, slopeJump).normalize();
+    jVec.current.copy(rVelH.current).add(mObjVel.current).addScaledVector(jDir.current, jumpVel);
+    b.setLinvel(jVec.current, true);
+    if (applyJump && hBody.current && hBody.current.bodyType() === 0) {
+      jToG.current.copy(jDir.current).multiplyScalar(-b.mass() * jumpVel * mRatio.current * jumpFactor);
+      hBody.current.applyImpulseAtPoint(jToG.current, stPt.current, true);
     }
-  }, [referenceUpAxis, slopeJumpFactor, jumpVel, applyCounterJumpImp, counterJumpImpFactor])
+  }, [refUp, slopeJump, jumpVel, applyJump, jumpFactor]);
 
-  /**
-   * Gravity scale control function
-   * zero gravity on ground and extra gravity when falling
-   */
-  const applyDynamicGravity = useCallback((body: RapierRigidBody) => {
-    // Falling condition
-    if (isFalling.current) {
-      // Exceed fallingMaxVel, change to 0 gravity scale, otherwise apply fallingGravityScale
-      if (currentVelOnUp.current.lengthSq() > fallingMaxVel * fallingMaxVel) {
-        if (body.gravityScale() !== 0) body.setGravityScale(0, false)
-      } else {
-        if (body.gravityScale() !== fallingGravityScale) body.setGravityScale(fallingGravityScale, false)
-      }
-    }
-    // Jump up and ground condition
-    else {
-      // If on ground, stop apply gravity
-      if (isOnGround.current) {
-        if (body.gravityScale() !== 0) body.setGravityScale(0, false)
-      } else {
-        if (body.gravityScale() !== initialGravityScale.current) body.setGravityScale(initialGravityScale.current, false)
-      }
-    }
-  }, [fallingMaxVel, fallingGravityScale])
-
-  /**
-   * Jump state control function
-   */
-  const getJumpState = useCallback((jumpPressed: boolean) => {
-    // Check if jump is active
-    if (jumpActive.current) {
-      jumpElapsedTime.current += world.timestep
-      // Once jump duration is exceeded, set jump to inactive
-      if (jumpElapsedTime.current >= jumpDuration) jumpActive.current = false
+  const dynG = useCallback((b: RapierRigidBody) => {
+    if (fall.current) {
+      if (lvV.current.lengthSq() > fallMaxVel * fallMaxVel) { if (b.gravityScale() !== 0) b.setGravityScale(0, false); }
+      else { if (b.gravityScale() !== fallGrav) b.setGravityScale(fallGrav, false); }
     } else {
-      // If jump key is pressed and can jump again, set jump to active
-      // and set canJumpAgain to false to prevent continuous jumping
-      if (jumpPressed && canJumpAgain.current) {
-        jumpActive.current = true
-        jumpElapsedTime.current = 0
-        canJumpAgain.current = false
-      }
-      // Once jump key is released, allow jumping again
-      if (!jumpPressed) canJumpAgain.current = true
+      if (onGnd.current) { if (b.gravityScale() !== 0) b.setGravityScale(0, false); }
+      else { if (b.gravityScale() !== initG.current) b.setGravityScale(initG.current, false); }
     }
-    return jumpActive.current
-  }, [jumpDuration])
+  }, [fallMaxVel, fallGrav]);
 
-  /**
-   * Run state control function
-   */
-  const getRunState = useCallback((runPressed: boolean) => {
-    if (enableToggleRun) {
-      // only toggle run state when run key is pressed 
-      if (runPressed && !canRunAgain.current) runActive.current = !runActive.current
-      // Update canRunAgain state
-      canRunAgain.current = runPressed
+  const getJump = useCallback((pressed: boolean) => {
+    if (jumping.current) {
+      jumpT.current += world.timestep;
+      if (jumpT.current >= jumpDur) jumping.current = false;
     } else {
-      runActive.current = runPressed
+      if (pressed && jumpOk.current) { jumping.current = true; jumpT.current = 0; jumpOk.current = false; }
+      if (!pressed) jumpOk.current = true;
     }
-    return runActive.current
-  }, [enableToggleRun])
+    return jumping.current;
+  }, [jumpDur]);
 
-  /**
-   * Update debug indicators
-   */
-  const updateDebugger = useCallback(() => {
-    // Look forward direction indicator
-    if (forwardIndicatorRef.current) {
-      forwardIndicatorRef.current.position.copy(rayOrigin.current)
-      forwardIndicatorMatrix.current.lookAt(fixedOrigin, forwardDirection.current, referenceUpAxis)
-      forwardIndicatorRef.current.quaternion.setFromRotationMatrix(forwardIndicatorMatrix.current)
+  const getRun = useCallback((pressed: boolean) => {
+    if (toggleRun) { if (pressed && !sprintToggle.current) sprint.current = !sprint.current; sprintToggle.current = pressed; }
+    else sprint.current = pressed;
+    return sprint.current;
+  }, [toggleRun]);
+
+  const updDbg = useCallback(() => {
+    if (fwdIRef.current) {
+      fwdIRef.current.position.copy(rOrg.current);
+      fwdMat.current.lookAt(zero, fwdV.current, refUp);
+      fwdIRef.current.quaternion.setFromRotationMatrix(fwdMat.current);
     }
-
-    // Floating shape cast indicator
-    if (rayStartRef.current && rayEndRef.current && rayTriggerRef.current && rayStableRef.current && standingPointRef.current) {
-      const debugStableDistance = groundDetection === "rayCast" ? rayRadius * 2 + floatHeight : rayRadius + groundFloatingDistance.current
-      rayStartRef.current.position.copy(rayOrigin.current)
-      rayStartRef.current.quaternion.setFromUnitVectors(fixedZAxis, referenceUpAxis)
-
-      rayEndRef.current.position.copy(rayOrigin.current).addScaledVector(referenceUpAxis, -rayLength)
-      rayEndRef.current.quaternion.setFromUnitVectors(fixedZAxis, referenceUpAxis)
-
-      rayTriggerRef.current.position.copy(rayOrigin.current).addScaledVector(referenceUpAxis, -debugStableDistance - rayHitForgiveness)
-      rayTriggerRef.current.quaternion.setFromUnitVectors(fixedZAxis, referenceUpAxis)
-
-      rayStableRef.current.position.copy(rayOrigin.current).addScaledVector(referenceUpAxis, -debugStableDistance)
-      rayStableRef.current.quaternion.setFromUnitVectors(fixedZAxis, referenceUpAxis)
-
-      standingPointRef.current.position.copy(standingPoint.current)
+    if (raySRef.current && rayERef.current && rayTRef.current && rayStRef.current && stPRef.current) {
+      const sd = groundMode === "rayCast" ? rayR * 2 + floatH : rayR + fDist.current;
+      raySRef.current.position.copy(rOrg.current); raySRef.current.quaternion.setFromUnitVectors(zA, refUp);
+      rayERef.current.position.copy(rOrg.current).addScaledVector(refUp, -rayLen); rayERef.current.quaternion.setFromUnitVectors(zA, refUp);
+      rayTRef.current.position.copy(rOrg.current).addScaledVector(refUp, -sd - rayForgive); rayTRef.current.quaternion.setFromUnitVectors(zA, refUp);
+      rayStRef.current.position.copy(rOrg.current).addScaledVector(refUp, -sd); rayStRef.current.quaternion.setFromUnitVectors(zA, refUp);
+      stPRef.current.position.copy(stPt.current);
     }
-
-    // Want to move direction indicator
-    if (moveIndicatorRef.current) {
-      moveIndicatorRef.current.position.copy(rayOrigin.current)
-      moveIndicatorMatrix.current.lookAt(fixedOrigin, movingDirection.current, referenceUpAxis)
-      moveIndicatorRef.current.quaternion.setFromRotationMatrix(moveIndicatorMatrix.current)
+    if (movIRef.current) {
+      movIRef.current.position.copy(rOrg.current);
+      movMat.current.lookAt(zero, mDir.current, refUp);
+      movIRef.current.quaternion.setFromRotationMatrix(movMat.current);
     }
-
-    // Current moving velocity arrow helper
-    if (currVelArrowRef.current) {
-      currVelArrowRef.current.position.copy(currentPos.current)
-      currVelArrowRef.current.setDirection(currVelDir.current.copy(relativeVel.current).normalize())
-      currVelArrowRef.current.setLength(relativeVel.current.length() / (runActive.current ? maxRunVel : maxWalkVel))
+    if (vARef.current) {
+      vARef.current.position.copy(p.current);
+      vARef.current.setDirection(vDir.current.copy(rVel.current).normalize());
+      vARef.current.setLength(rVel.current.length() / (sprint.current ? maxRun : maxWalk));
     }
+  }, [zero, zA, refUp, groundMode, rayLen, rayR, floatH, rayForgive, maxRun, maxWalk]);
 
-  }, [fixedOrigin, fixedZAxis, referenceUpAxis, groundDetection, rayLength, rayRadius, floatHeight, rayHitForgiveness, maxRunVel, maxWalkVel])
+  const slerpRef = useRef(slerp.current);
+  useEffect(() => { slerpRef.current = slerp.current; }, []);
 
-  /**
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   * 
-   */
+  useImperativeHandle(ref, () => ({
+    get body() { return body.current!; },
+    get collider() { return coll.current!; },
+    get upAxis() { return up.current; },
+    get gravityDir() { return gDir.current; },
+    get gravityMag() { return gMag.current; },
+    get currPos() { return p.current; },
+    get currQuat() { return q.current; },
+    get currLinVel() { return lv.current; },
+    get currAngVel() { return av.current; },
+    get input() { return cmd.current; },
+    get inputDir() { return inp.current; },
+    get movingDirection() { return mDir.current; },
+    get relativeVel() { return rVel.current; },
+    get relativeVelOnPlane() { return rVelH.current; },
+    get relativeVelOnUp() { return rVelV.current; },
+    get moveImpulse() { return mImp.current; },
+    get floatingImpulse() { return fImp.current; },
+    get dragFrictionImpulse() { return dFric.current; },
+    get bodyXAxis() { return bRight.current; },
+    get bodyYAxis() { return bUp.current; },
+    get bodyZAxis() { return bFwd.current; },
+    get standCollider() { return hBody.current; },
+    get standPoint() { return stPt.current; },
+    get standNormal() { return sNorm.current; },
+    get isOnGround() { return onGnd.current; },
+    get isFalling() { return fall.current; },
+    get isOnPlatform() { return onMov.current; },
+    get slopeAngle() { return sFront.current; },
+    get actualSlopeAngle() { return aSlope.current; },
+    get standFriction() { return stFric.current; },
+    get slideFriction() { return sFric.current; },
+    get isMoving() { return inp.current.lengthSq() > 1e-6; },
+    get moveSpeed() { return rVelH.current.length(); },
+    get verticalSpeed() { return rVelV.current.dot(refUp); },
+    get runActive() { return sprint.current; },
+    get jumpActive() { return jumping.current; },
+    get lockForward() { return locked.current; },
+    get turnOnYQuat() { return tYQ.current; },
+    setMovement: setCmd,
+    setLockForward: setLock,
+    setForwardDir: setFwd,
+  }), [setCmd, setLock, setFwd, refUp]);
 
   useFrame(() => {
-    // Skip the whole controller loop when disabled
-    if (!enable || !characterRef.current) return
-    const characterBody = characterRef.current
-    let isSleeping = characterBody.isSleeping()
+    if (!enable || !body.current) return;
+    const b = body.current;
+    let sleep = b.isSleeping();
+    const fps = 60 * world.timestep;
 
-    // Correct frame rate difference
-    const frameRateCorrection = 60 * world.timestep
+    const f = cmd.current.fwd, bw = cmd.current.bwd, l = cmd.current.left, r = cmd.current.right;
+    const run = getRun(cmd.current.run || false);
+    const jump = getJump(cmd.current.jump || false);
+    const st = cmd.current.stick;
+    const hasIn = f || bw || l || r || jump || Math.abs(st?.x ?? 0) > 1e-4 || Math.abs(st?.y ?? 0) > 1e-4;
 
-    /**
-     * Getting all the user input states
-     */
-    const forward = movementState.current.forward
-    const backward = movementState.current.backward
-    const leftward = movementState.current.leftward
-    const rightward = movementState.current.rightward
-    const run = getRunState(movementState.current.run || false)
-    const jump = getJumpState(movementState.current.jump || false)
-    const joystick = movementState.current.joystick
-    const hasControlInput = forward || backward || leftward || rightward || jump || Math.abs(joystick?.x ?? 0) > 1e-4 || Math.abs(joystick?.y ?? 0) > 1e-4
+    if (sleep && (onMov.current || hasIn)) { b.wakeUp(); sleep = false; }
+    if (sleep) return;
 
-    // Wake on moving platforms or player input so the controller can refresh contact state before applying impulses.
-    if (isSleeping && (isOnMovingObject.current || hasControlInput)) {
-      characterBody.wakeUp()
-      isSleeping = false
-    }
+    syncB(b);
+    updGrav(b);
+    updFwd();
+    applyCmd({ fwd: f, bwd: bw, right: r, left: l, stick: st });
+    const hasM = inp.current.lengthSq() > 0;
 
-    // If character is sleeping, skip the update to save performance, but still allow it to be woken up by movement input or moving platform.
-    if (isSleeping) return
+    if (autoBal && !noG.current) balance(b, fps);
+    float(b);
+    detMov(b);
+    calcRel();
+    applyFloat(b);
+    applyMassF(b);
+    detSlope();
+    detZero();
+    detFall();
+    if (!hasM) applyFric(b, fps);
+    dynG(b);
+    if (jump && onGnd.current) doJump(b);
 
-    /**
-     * Update character collider pos/vel/quat/axis
-     */
-    updateCharacterInfo(characterBody)
-
-    /**
-     * Update gravity value & direction, and then apply gravity
-     */
-    updateGravityInfo(characterBody)
-
-    // Update input direction after gravity/up-axis refresh so slope and movement use current-frame input.
-    updateForwardDirection()
-    setInputDirection({ forward, backward, rightward, leftward, joystick })
-    const hasMoveInput = inputDir.current.lengthSq() > 0
-
-    /**
-     * Update character auto balance
-     */
-    if (autoBalance && !isZeroGravity.current) autoBalanceCharacter(characterBody, frameRateCorrection)
-
-    /**
-     * Update ground contact info
-     */
-    // if (!isZeroGravity.current) 
-    floatCharacter(characterBody)
-
-    /**
-     * Detect if character is on a moving object
-     */
-    isOnMovingObjectDetect(characterBody)
-
-    /**
-     * Compute relative velocity
-     */
-    computeRelativeVelocity()
-
-    /**
-     * Float character up
-     */
-    applyFloatingForce(characterBody)
-
-    /**
-     * Apply character mass to standing object
-     */
-    applyMassOnStandCollider(characterBody)
-
-    /**
-     * Detect slope angle below character
-     */
-    slopeDetect()
-
-    /**
-     * Detect is character under zero gravity condition
-     */
-    zeroGravityDetect()
-
-    /**
-     * Detect if character is falling
-     */
-    fallDetect()
-
-    /**
-     * Apply drag force if character is not moving
-     */
-    if (!hasMoveInput) applyFriction(characterBody, frameRateCorrection)
-
-    /**
-     * Apply dynamic character gravity scale base on different conditions: grounded/jumpUp/fall/exceed-fall-max-vel
-     */
-    applyDynamicGravity(characterBody)
-
-    /**
-     * Apply jump impulse to character
-     */
-    if (jump && isOnGround.current) applyJumpImpulse(characterBody)
-
-    /**
-     * Move character model to correct direction and speed
-     */
-    // Determine if camera based movment or character based movement
-    if (isLockForward.current) {
-      // Camera based movement always turn character to camera forward direction
-      if (!isZeroGravity.current) turnCharacter(characterBody, forwardDirection.current, frameRateCorrection)
-      if (hasMoveInput) moveCharacter(characterBody, run, frameRateCorrection)
-      // Keep last input direction same as forward direction
-      lastInputDir.current.copy(forwardDirection.current)
+    if (locked.current) {
+      if (!noG.current) turn(b, fwdV.current, fps);
+      if (hasM) move(b, run, fps);
+      last.current.copy(fwdV.current);
     } else {
-      // Character based movement
-      // If there is input, turn and move character
-      if (hasMoveInput) {
-        if (!isZeroGravity.current) turnCharacter(characterBody, inputDir.current, frameRateCorrection)
-        moveCharacter(characterBody, run, frameRateCorrection)
-        lastInputDir.current.copy(inputDir.current)
+      if (hasM) {
+        if (!noG.current) turn(b, inp.current, fps);
+        move(b, run, fps);
+        last.current.copy(inp.current);
       } else {
-        // If no last input, keep character facing forward direction
-        if (lastInputDir.current.lengthSq() === 0) lastInputDir.current.copy(characterZAxis.current);
-        // If there is no input, keep character at last input direction or with moving platform angvel
-        if (!isZeroGravity.current) turnCharacter(characterBody, (isOnMovingObject.current && followPlatform) ? lastInputDir.current.applyQuaternion(turnOnYQuat.current) : lastInputDir.current, frameRateCorrection)
-        // Keep moving direction same as last input direction
-        movingDirection.current.copy(lastInputDir.current)
+        if (last.current.lengthSq() === 0) last.current.copy(bFwd.current);
+        if (!noG.current) turn(b, onMov.current && followPlat ? last.current.applyQuaternion(tYQ.current) : last.current, fps);
+        mDir.current.copy(last.current);
       }
     }
+    if (debug) updDbg();
+  });
 
-    /** 
-     * Update debug indicators 
-     */
-    if (debug) updateDebugger()
-  })
-
-  return (
-    <>
-      <RigidBody
-        colliders={false}
-        ref={characterRef}
-        position={props.position || [0, 1, 0]}
-        friction={props.friction ?? -0.5}
-        {...props}
-      >
-        <CapsuleCollider name="character-capsule-collider" args={[capsuleHalfHeight, capsuleRadius]} ref={characterColliderRef} />
-        {/* Character model */}
-        {children}
-
-        {/* Debug indicators */}
-        {debug && debugAssets &&
-          <>
-            {/* Character model indicator */}
-            <group>
-              <mesh scale={[0.5, 0.5, 2]} position={[0, rayOriginOffest, capsuleRadius * 2]} geometry={debugAssets.modelPointerGeo} material={debugAssets.modelIndicatorMat} />
-              <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, rayOriginOffest, 0]} geometry={debugAssets.modelRingGeo} material={debugAssets.modelIndicatorMat} />
-              {/* <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, capsuleHalfHeight, 0]} geometry={debugAssets.modelCapGeo} material={debugAssets.modelCapMat} /> */}
-              {/* <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, -capsuleHalfHeight, 0]} geometry={debugAssets.modelCapGeo} material={debugAssets.modelCapMat} /> */}
-            </group>
-            {/* Axis pointers indicator */}
-            <group>
-              <mesh ref={xAxisPointRef} position={[1, 0, 0]} geometry={debugAssets.standingGeo} material={debugAssets.xAxisPointMat} />
-              <mesh ref={yAxisPointRef} position={[0, 1, 0]} geometry={debugAssets.standingGeo} material={debugAssets.yAxisPointMat} />
-              <mesh ref={zAxisPointRef} position={[0, 0, 1]} geometry={debugAssets.standingGeo} material={debugAssets.zAxisPointMat} />
-            </group>
-            {/* Impulse point position indicator */}
-            <mesh position={[0, moveImpulsePointOffset, 0]}>
-              <octahedronGeometry args={[capsuleRadius / 5, 0]} />
-            </mesh>
-          </>
-        }
-      </RigidBody>
-
-      {/* Debug indicators */}
-      {debug && debugAssets &&
+  return <>
+    <RigidBody colliders={false} ref={body} position={props.position || [0, 1, 0]} friction={props.friction ?? -0.5} {...props}>
+      <CapsuleCollider name="character-capsule-collider" args={[capHalf, capR]} ref={coll} />
+      {children}
+      {debug && dbg && <>
         <group>
-          {/* Looking forward direction indicator */}
-          <group ref={forwardIndicatorRef}>
-            <mesh rotation={[-Math.PI / 2, 0, 0]} geometry={debugAssets.forwardRingGeo} material={debugAssets.forwardIndicatorMat} />
-            <mesh rotation={[-Math.PI / 2, 0, Math.PI / 4]} position={[0, 0, -capsuleRadius * 2]} geometry={debugAssets.forwardPointerGeo} material={debugAssets.forwardIndicatorMat} />
-          </group>
-          {/* Floating shape cast indicator */}
-          <group>
-            <mesh ref={rayStartRef} geometry={debugAssets.rayCastGeo} material={debugAssets.rayCastMat} />
-            <mesh ref={rayTriggerRef} geometry={debugAssets.rayCastGeo} material={debugAssets.standingMat} />
-            <mesh ref={rayStableRef} geometry={debugAssets.rayCastGeo} material={debugAssets.standingMat} />
-            <mesh ref={rayEndRef} geometry={debugAssets.rayCastGeo} material={debugAssets.rayCastMat} />
-            <mesh ref={standingPointRef} geometry={debugAssets.standingGeo} material={debugAssets.rayCastMat} />
-          </group >
-          {/* Want to move direction indicator */}
-          <group ref={moveIndicatorRef}>
-            <mesh scale={[0.5, 0.5, 2]} position={[0, 0, -capsuleRadius * 2]} geometry={debugAssets.movePointerGeo} material={debugAssets.moveIndicatorMat} />
-            <mesh rotation={[-Math.PI / 2, 0, 0]} geometry={debugAssets.moveRingGeo} material={debugAssets.moveIndicatorMat} />
-          </group>
-          {/* Current moving velocity arrow debugger */}
-          <arrowHelper ref={currVelArrowRef} args={[undefined, undefined, undefined, COLOR.EC_RED]} />
+          <mesh scale={[0.5, 0.5, 2]} position={[0, rayOff, capR * 2]} geometry={dbg.octM} material={dbg.mMov} />
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, rayOff, 0]} geometry={dbg.rMov} material={dbg.mMov} />
         </group>
-      }
-    </>
-  );
-})
+        <group>
+          <mesh ref={xPRef} position={[1, 0, 0]} geometry={dbg.oct} material={dbg.mX} />
+          <mesh ref={yPRef} position={[0, 1, 0]} geometry={dbg.oct} material={dbg.mY} />
+          <mesh ref={zPRef} position={[0, 0, 1]} geometry={dbg.oct} material={dbg.mZ} />
+        </group>
+        <mesh position={[0, impOff, 0]}><octahedronGeometry args={[capR / 5, 0]} /></mesh>
+      </>}
+    </RigidBody>
+    {debug && dbg && <group>
+      <group ref={fwdIRef}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} geometry={dbg.rFwd} material={dbg.mFwd} />
+        <mesh rotation={[-Math.PI / 2, 0, Math.PI / 4]} position={[0, 0, -capR * 2]} geometry={dbg.pFwd} material={dbg.mFwd} />
+      </group>
+      <group>
+        <mesh ref={raySRef} geometry={dbg.circ} material={dbg.mRay} />
+        <mesh ref={rayTRef} geometry={dbg.circ} material={dbg.mSt} />
+        <mesh ref={rayStRef} geometry={dbg.circ} material={dbg.mSt} />
+        <mesh ref={rayERef} geometry={dbg.circ} material={dbg.mRay} />
+        <mesh ref={stPRef} geometry={dbg.oct} material={dbg.mRay} />
+      </group>
+      <group ref={movIRef}>
+        <mesh scale={[0.5, 0.5, 2]} position={[0, 0, -capR * 2]} geometry={dbg.octM} material={dbg.mMov} />
+        <mesh rotation={[-Math.PI / 2, 0, 0]} geometry={dbg.rMov} material={dbg.mMov} />
+      </group>
+      <arrowHelper ref={vARef} args={[undefined, undefined, undefined, C.RED]} />
+    </group>}
+  </>;
+});
 
-export default React.memo(Ecctrl)
+export default React.memo(Ctrl);
 
-export interface EcctrlHandle {
-  body: RapierRigidBody
-  collider: RapierCollider
-  readonly upAxis: THREE.Vector3
-  readonly gravityDir: THREE.Vector3
-  readonly gravityMag: number
-  readonly currPos: THREE.Vector3
-  readonly currQuat: THREE.Quaternion
-  readonly currLinVel: THREE.Vector3
-  readonly currAngVel: THREE.Vector3
-  readonly input: ReadonlyMovementInput
-  readonly inputDir: THREE.Vector3
-  readonly movingDirection: THREE.Vector3
-  readonly relativeVel: THREE.Vector3
-  readonly relativeVelOnPlane: THREE.Vector3
-  readonly relativeVelOnUp: THREE.Vector3
-  readonly moveImpulse: THREE.Vector3
-  readonly floatingImpulse: THREE.Vector3
-  readonly dragFrictionImpulse: THREE.Vector3
-  readonly bodyXAxis: THREE.Vector3
-  readonly bodyYAxis: THREE.Vector3
-  readonly bodyZAxis: THREE.Vector3
-  readonly standCollider: RapierRigidBody | null
-  readonly standPoint: THREE.Vector3
-  readonly standNormal: THREE.Vector3
-  readonly isOnGround: boolean
-  readonly isFalling: boolean
-  readonly isOnPlatform: boolean
-  readonly slopeAngle: number
-  readonly actualSlopeAngle: number
-  readonly standFriction: number
-  readonly slideFriction: number
-  readonly isMoving: boolean
-  readonly moveSpeed: number
-  readonly verticalSpeed: number
-  readonly runActive: boolean
-  readonly jumpActive: boolean
-  readonly lockForward: boolean
-  readonly turnOnYQuat: THREE.Quaternion
-  setMovement: (state: MovementInput) => void
-  setLockForward: (lock: boolean) => void
-  setForwardDir: (dir: THREE.Vector3) => void
+export interface CtrlHandle {
+  body: RapierRigidBody; collider: RapierCollider;
+  readonly upAxis: THREE.Vector3; readonly gravityDir: THREE.Vector3; readonly gravityMag: number;
+  readonly currPos: THREE.Vector3; readonly currQuat: THREE.Quaternion;
+  readonly currLinVel: THREE.Vector3; readonly currAngVel: THREE.Vector3;
+  readonly input: RoCharCmd; readonly inputDir: THREE.Vector3; readonly movingDirection: THREE.Vector3;
+  readonly relativeVel: THREE.Vector3; readonly relativeVelOnPlane: THREE.Vector3; readonly relativeVelOnUp: THREE.Vector3;
+  readonly moveImpulse: THREE.Vector3; readonly floatingImpulse: THREE.Vector3; readonly dragFrictionImpulse: THREE.Vector3;
+  readonly bodyXAxis: THREE.Vector3; readonly bodyYAxis: THREE.Vector3; readonly bodyZAxis: THREE.Vector3;
+  readonly standCollider: RapierRigidBody | null; readonly standPoint: THREE.Vector3; readonly standNormal: THREE.Vector3;
+  readonly isOnGround: boolean; readonly isFalling: boolean; readonly isOnPlatform: boolean;
+  readonly slopeAngle: number; readonly actualSlopeAngle: number;
+  readonly standFriction: number; readonly slideFriction: number;
+  readonly isMoving: boolean; readonly moveSpeed: number; readonly verticalSpeed: number;
+  readonly runActive: boolean; readonly jumpActive: boolean; readonly lockForward: boolean;
+  readonly turnOnYQuat: THREE.Quaternion;
+  setMovement: (s: CharCmd) => void; setLockForward: (v: boolean) => void; setForwardDir: (v: THREE.Vector3) => void;
 }
 
-export interface EcctrlProps extends RigidBodyProps {
-  children?: ReactNode;
-  debug?: boolean;
-  enable?: boolean;
-
-  // Character setups
-  capsuleHalfHeight?: number;
-  capsuleRadius?: number;
-
-  // Forward direction setups
-  lockForward?: boolean;
-  useCustomForward?: boolean;
-  useCharacterUpAxis?: boolean;
-
-  // Custom gravity setups
-  enableCustomGravity?: boolean;
-  gravityDirLerpSpeed?: number;
-
-  // Base control setups
-  maxWalkVel?: number;
-  maxRunVel?: number;
-  accDeltaTime?: number;
-  decDeltaTime?: number;
-  rejectVelFactor?: number;
-  moveImpulsePointOffset?: number;
-  jumpVel?: number;
-  jumpDuration?: number;
-  slopeJumpFactor?: number;
-  airDragFactor?: number;
-  slideGripFactor?: number;
-  fallingGravityScale?: number;
-  fallingMaxVel?: number;
-  enableToggleRun?: boolean;
-
-  // Floating Ray setups
-  groundDetection?: "shapeCast" | "rayCast";
-  slopeMaxAngle?: number;
-  floatHeight?: number;
-  rayOriginOffest?: number;
-  rayHitForgiveness?: number;
-  rayLength?: number;
-  rayRadius?: number;
-  springK?: number;
-  dampingC?: number;
-
-  // AutoBalance Force setups
-  autoBalance?: boolean;
-  autoBalanceSpringK?: number;
-  autoBalanceDampingC?: number;
-  autoBalanceSpringOnY?: number;
-  autoBalanceDampingOnY?: number;
-
-  // Moving platform setups
-  followPlatform?: boolean
-  massRatioFallOffCurveData?: CurveData;
-  applyCounterMass?: boolean;
-  applyCounterJumpImp?: boolean;
-  counterJumpImpFactor?: number;
-  applyCounterMoveImp?: boolean;
-  counterMoveImpFactor?: number;
-
-  // Other rigibody props from parent
-  props?: RigidBodyProps;
-};
+export interface CtrlProps extends RigidBodyProps {
+  children?: ReactNode; debug?: boolean; enable?: boolean;
+  capHalf?: number; capR?: number;
+  lockFwd?: boolean; useCustomFwd?: boolean; useCharUp?: boolean;
+  enableCustomG?: boolean; gravLerp?: number;
+  maxWalk?: number; maxRun?: number; accDt?: number; decDt?: number; rejectVel?: number;
+  impOff?: number; jumpVel?: number; jumpDur?: number; slopeJump?: number;
+  airDrag?: number; slideGrip?: number; fallGrav?: number; fallMaxVel?: number; toggleRun?: boolean;
+  groundMode?: "shapeCast" | "rayCast"; slopeMax?: number;
+  floatH?: number; rayOff?: number; rayForgive?: number; rayLen?: number; rayR?: number; springK?: number; dampC?: number;
+  autoBal?: boolean; balK?: number; balD?: number; balY?: number; balYD?: number;
+  followPlat?: boolean; massCurveDef?: Def;
+  applyMass?: boolean; applyJump?: boolean; jumpFactor?: number; applyMove?: boolean; moveFactor?: number;
+}

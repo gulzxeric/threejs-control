@@ -1,80 +1,62 @@
-/*!
- * Ecctrl
- * https://github.com/pmndrs/ecctrl
- *
- * SPDX-FileCopyrightText: 2023-2026 Erdong Chen
- * SPDX-License-Identifier: MIT
- */
-
 import * as THREE from "three";
 import { clamp } from "three/src/math/MathUtils.js";
 
-export const remap = (
-  value: number,
-  inMin: number,
-  inMax: number,
-  outMin: number,
-  outMax: number
-) => {
-  return ((value - inMin) * (outMax - outMin)) / (inMax - inMin) + outMin;
-};
+export function remap(
+  v: number,
+  a: number,
+  b: number,
+  c: number,
+  d: number
+): number {
+  return ((v - a) * (d - c)) / (b - a) + c;
+}
 
-export const dynamicCurve = (
+export function decayFn(
   a: number,
   b: number,
   c: number,
   d: number,
   t: number
-) => {
+): (x: number) => number {
   return (x: number) => a * Math.exp(-Math.pow((x + c) / d, t)) + b;
-};
+}
 
-export const createSlerpVec3 = () => {
-  const startClone = new THREE.Vector3();
-  const relativeVec = new THREE.Vector3();
-  const resultVec3 = new THREE.Vector3();
+export function slerpVec3() {
+  const s = new THREE.Vector3();
+  const p = new THREE.Vector3();
+  const r = new THREE.Vector3();
 
   return (
-    start: THREE.Vector3,
-    end: THREE.Vector3,
-    percent: number,
-    refAxis?: THREE.Vector3
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    t: number,
+    alt?: THREE.Vector3
   ) => {
-    const dot = clamp(start.dot(end), -1, 1);
+    const d = clamp(from.dot(to), -1, 1);
 
-    // When vectors are nearly opposite, find a stable perpendicular vector
-    if (Math.abs(dot + 1) < 0.001) {
-      // Choose a stable perpendicular axis
-      if (refAxis && Math.abs(refAxis.dot(start)) < 0.99) {
-        relativeVec.copy(refAxis).normalize();
+    if (Math.abs(d + 1) < 0.001) {
+      if (alt && Math.abs(alt.dot(from)) < 0.99) {
+        p.copy(alt).normalize();
       } else {
-        if (Math.abs(start.y) > 0.99) {
-          relativeVec.set(1, 0, 0);
-        } else if (Math.abs(start.x) > 0.99) {
-          relativeVec.set(0, 1, 0);
-        } else {
-          relativeVec.set(0, 0, 1);
-        }
+        if (Math.abs(from.y) > 0.99) p.set(1, 0, 0);
+        else if (Math.abs(from.x) > 0.99) p.set(0, 1, 0);
+        else p.set(0, 0, 1);
       }
-      // Compute orthogonal vector
-      relativeVec.cross(start).normalize();
-      const theta = Math.PI * percent;
-      resultVec3
-        .copy(start)
+      p.cross(from).normalize();
+      const theta = Math.PI * t;
+      r.copy(from)
         .multiplyScalar(Math.cos(theta))
-        .addScaledVector(relativeVec, Math.sin(theta));
+        .addScaledVector(p, Math.sin(theta));
     } else {
-      const theta = Math.acos(dot) * percent;
-      relativeVec
-        .copy(end)
-        .sub(startClone.copy(start).multiplyScalar(dot))
+      const theta = Math.acos(d) * t;
+      p.copy(to)
+        .sub(s.copy(from).multiplyScalar(d))
         .normalize();
-      resultVec3
-        .copy(start)
+      r.copy(from)
         .multiplyScalar(Math.cos(theta))
-        .addScaledVector(relativeVec, Math.sin(theta));
+        .addScaledVector(p, Math.sin(theta));
     }
 
-    return resultVec3.normalize();
+    return r.normalize();
   };
-};
+}

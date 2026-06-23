@@ -1,13 +1,34 @@
-/*!
- * Ecctrl
- * https://github.com/pmndrs/ecctrl
- *
- * SPDX-FileCopyrightText: 2023-2026 Erdong Chen
- * SPDX-License-Identifier: MIT
- */
-
-export { default as Ecctrl } from "./character/Ecctrl";
-export type { EcctrlProps, EcctrlHandle } from "./character/Ecctrl";
-export * from "./character/animation";
-export type { MovementInput, ReadonlyMovementInput } from "./character/types";
-export type { EcctrlUserDataType } from "./shared/types";
+export { default as Ctrl } from "./character/Ecctrl";
+export type { CtrlHandle, CtrlProps } from "./character/Ecctrl";
+export type { CharCmd, RoCharCmd } from "./character/types";
+export { useGrav } from "./gravity/useCustomGravity";
+export type { GravField } from "./gravity/useCustomGravity";
+export { CamControls } from "./gravity/EcctrlCameraControls";
+export type { CamHandle } from "./gravity/EcctrlCameraControls";
+export { TimeCtrl } from "./time/TimeControl";
+export type { TimeProps } from "./time/TimeControl";
+export { default as VehCtrl } from "./vehicles/EcctrlVehicle";
+export type { VehCtrlHandle, VehCtrlProps } from "./vehicles/EcctrlVehicle";
+export { Wheel } from "./vehicles/components/ShapeCastWheel";
+export type { WheelProps } from "./vehicles/components/ShapeCastWheel";
+export { Propeller } from "./vehicles/components/ThrustPropeller";
+export type { PropellerProps } from "./vehicles/components/ThrustPropeller";
+export type { VehCmd, WheelCfg, PropellerCfg } from "./vehicles/types";
+export { bake, evalLUT } from "./curves/CurveLUT";
+export type { LUT, Def, Point } from "./curves/CurveLUT";
+export { slerpVec3, decayFn, remap } from "./shared/Math";
+export type { UserData, FwdRef } from "./shared/types";
+export { default as Stick } from "./input/Joystick";
+export type { StickProps } from "./input/Joystick";
+export { default as Button } from "./input/VirtualButton";
+export type { ButtonProps } from "./input/VirtualButton";
+export { useJoy } from "./input/stores/useJoystickStore";
+export type { JoyData, JoyStore } from "./input/stores/useJoystickStore";
+export { useBtn } from "./input/stores/useButtonStore";
+export type { BtnStore } from "./input/stores/useButtonStore";
+export { AnimCtrl } from "./character/animation/EcctrlAnimationStateController";
+export type { AnimCtrlProps } from "./character/animation/EcctrlAnimationStateController";
+export { resolve } from "./character/animation/resolveAnimationState";
+export { useAnim } from "./character/animation/useEcctrlAnimationStore";
+export type { AnimStore } from "./character/animation/useEcctrlAnimationStore";
+export type { Anim, AnimCtx, AnimFn } from "./character/animation/types";

@@ -1,33 +1,7 @@
-/*!
- * Ecctrl
- * https://github.com/pmndrs/ecctrl
- *
- * SPDX-FileCopyrightText: 2023-2026 Erdong Chen
- * SPDX-License-Identifier: MIT
- */
-
-export { default as EcctrlVehicle } from "./vehicles/EcctrlVehicle";
-export type {
-  CarConfigType,
-  DroneConfigType,
-  EcctrlVehicleHandle,
-  EcctrlVehicleProps,
-  PropellersInfoType,
-  WheelsInfoType,
-} from "./vehicles/EcctrlVehicle";
-
-export { default as ShapeCastWheel } from "./vehicles/components/ShapeCastWheel";
-export type {
-  DriveWheelConfigType,
-  ShapeCastWheelProps,
-  SteerWheelConfigType,
-  WheelInfoType,
-} from "./vehicles/components/ShapeCastWheel";
-
-export { default as ThrustPropeller } from "./vehicles/components/ThrustPropeller";
-export type {
-  PropellerInfoType,
-  ThrustPropellerProps,
-} from "./vehicles/components/ThrustPropeller";
-
-export type { ReadonlyVehicleInput, VehicleInput } from "./vehicles/types";
+export { default as VehCtrl } from "./vehicles/EcctrlVehicle";
+export type { VehCtrlHandle, VehCtrlProps } from "./vehicles/EcctrlVehicle";
+export { Wheel } from "./vehicles/components/ShapeCastWheel";
+export type { WheelProps } from "./vehicles/components/ShapeCastWheel";
+export { Propeller } from "./vehicles/components/ThrustPropeller";
+export type { PropellerProps } from "./vehicles/components/ThrustPropeller";
+export type { VehCmd, WheelCfg, PropellerCfg } from "./vehicles/types";

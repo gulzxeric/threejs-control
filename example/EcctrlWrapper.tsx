@@ -1,11 +1,11 @@
 import * as THREE from "three";
 import { useKeyboardControls } from "@react-three/drei";
-import { Ecctrl, EcctrlAnimationStateController, type EcctrlHandle } from "../src";
-import { EcctrlCameraControls, type EcctrlCameraControlsHandle } from "../src/camera";
-import { useButtonStore, useJoystickStore } from "../src/input";
+import { Ctrl, type CtrlHandle } from "../src";
+import { CamControls, type CamHandle } from "../src/camera";
+import { useBtn, useJoy } from "../src/input";
 import { useFrame } from "@react-three/fiber";
 import { useEffect, useRef, useState, type RefObject } from "react";
-import AnimatedCharacterModel from "./AnimatedCharacterModel";
+import { CapsuleCharacterModel } from "./CapsuleCharacterModel";
 
 type EcctrlWrapperProps = {
   paused?: boolean;
@@ -13,57 +13,38 @@ type EcctrlWrapperProps = {
 };
 
 export default function EcctrlWrapper({ paused = false, timeScale = 1 }: EcctrlWrapperProps) {
-  const ecctrlRef = useRef<EcctrlHandle | null>(null);
-  const ecctrlInitPosition = useRef(new THREE.Vector3(0, 3, 0));
-  const [respawnPos] = useState(ecctrlInitPosition.current);
+  const ctrlRef = useRef<CtrlHandle | null>(null);
+  const initPos = useRef(new THREE.Vector3(0, 3, 0));
+  const [respawnPos] = useState(initPos.current);
 
-  /**
-   * Camera controller preset
-   */
   const cameraUp = useRef<THREE.Vector3>(new THREE.Vector3());
   const cameraTarget = useRef<THREE.Vector3>(new THREE.Vector3());
-  const cameraControlsRef = useRef<EcctrlCameraControlsHandle>(null);
+  const cameraControlsRef = useRef<CamHandle>(null);
   const cameraCollisionMeshes = useRef<THREE.Mesh[]>([]);
 
-  /**
-   * Keyboard controls
-   */
   const [, getKeys] = useKeyboardControls();
 
-  /**
-   * Joystick subscriptions
-   */
-  const joystickLState = useRef({ x: 0, y: 0 });
+  const stickState = useRef({ x: 0, y: 0 });
   useEffect(() => {
-    const unsubscribe = useJoystickStore.subscribe(
-      (state) => state.joysticks.left,
-      (joystick) => {
-        if (!joystick) return;
-        joystickLState.current.x = joystick.x;
-        joystickLState.current.y = joystick.y;
-      }
+    const unsub = useJoy.subscribe(
+      (state) => state.sticks.default,
+      (s) => { if (s) stickState.current = { x: s.x, y: s.y }; },
     );
-    return unsubscribe;
+    return unsub;
   }, []);
 
-  /**
-   * Button subscriptions
-   */
-  const buttonState = useRef({ b1: false, b2: false });
+  const btnState = useRef({ b1: false, b2: false });
   useEffect(() => {
-    const unsubscribe = useButtonStore.subscribe(({ buttons }) => {
-      buttonState.current.b1 = buttons.b1;
-      buttonState.current.b2 = buttons.b2;
+    const unsub = useBtn.subscribe(({ btns }) => {
+      btnState.current.b1 = btns.b1 ?? false;
+      btnState.current.b2 = btns.b2 ?? false;
     });
-    return unsubscribe;
+    return unsub;
   }, []);
 
-  /**
-   * Sleep on tab hidden
-   */
   useEffect(() => {
     const handleVisibility = () => {
-      const body = ecctrlRef.current?.body;
+      const body = ctrlRef.current?.body;
       if (!body) return;
       if (document.visibilityState === "hidden") body.sleep();
       else setTimeout(() => body.wakeUp(), 1000);
@@ -74,25 +55,25 @@ export default function EcctrlWrapper({ paused = false, timeScale = 1 }: EcctrlW
 
   useFrame((state) => {
     const keys = getKeys();
+    const ctrl = ctrlRef.current;
 
-    if (ecctrlRef.current && ecctrlRef.current.body) {
-      if (ecctrlRef.current.currPos.lengthSq() > 0) {
-        cameraTarget.current.copy(ecctrlRef.current.currPos).addScaledVector(ecctrlRef.current.bodyYAxis, 0.5);
-        cameraUp.current.copy(ecctrlRef.current.upAxis);
+    if (ctrl && ctrl.body) {
+      if (ctrl.currPos.lengthSq() > 0) {
+        cameraTarget.current.copy(ctrl.currPos).addScaledVector(ctrl.bodyYAxis, 0.5);
+        cameraUp.current.copy(ctrl.upAxis);
       }
 
-      ecctrlRef.current.setMovement({
-        forward: keys.W || keys.Up,
-        backward: keys.S || keys.Down,
-        leftward: keys.A || keys.Left,
-        rightward: keys.D || keys.Right,
-        joystick: joystickLState.current,
-        run: keys.Shift || buttonState.current.b1,
-        jump: keys.Space || buttonState.current.b2,
+      ctrl.setMovement({
+        fwd: keys.W || keys.Up,
+        bwd: keys.S || keys.Down,
+        left: keys.A || keys.Left,
+        right: keys.D || keys.Right,
+        stick: stickState.current,
+        run: keys.Shift || btnState.current.b1,
+        jump: keys.Space || btnState.current.b2,
       });
     }
 
-    // Camera follow
     if (cameraControlsRef.current) {
       cameraControlsRef.current.moveTo(cameraTarget.current.x, cameraTarget.current.y, cameraTarget.current.z, true);
       state.camera.up.lerp(cameraUp.current, 0.1);
@@ -102,7 +83,7 @@ export default function EcctrlWrapper({ paused = false, timeScale = 1 }: EcctrlW
 
   return (
     <>
-      <EcctrlCameraControls
+      <CamControls
         ref={cameraControlsRef}
         makeDefault
         minPolarAngle={0.1}
@@ -111,21 +92,20 @@ export default function EcctrlWrapper({ paused = false, timeScale = 1 }: EcctrlW
         colliderMeshes={cameraCollisionMeshes.current}
       />
 
-      <Ecctrl
-        ref={ecctrlRef}
+      <Ctrl
+        ref={ctrlRef}
         debug={true}
         enable={!paused}
-        enableCustomGravity={false}
+        enableCustomG={false}
         position={respawnPos}
-        maxWalkVel={2}
-        maxRunVel={5.5}
+        maxWalk={2}
+        maxRun={5.5}
         jumpVel={6}
-        autoBalance={true}
-        followPlatform={true}
+        autoBal={true}
+        followPlat={true}
       >
-        <EcctrlAnimationStateController ecctrl={ecctrlRef} enabled={!paused} />
-        <AnimatedCharacterModel paused={paused} timeScale={timeScale} />
-      </Ecctrl>
+        <CapsuleCharacterModel />
+      </Ctrl>
     </>
   );
 }

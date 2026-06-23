@@ -1,126 +1,80 @@
 import * as THREE from "three";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { useGLTF, useAnimations } from "@react-three/drei";
-import { useEcctrlAnimationStore } from "../src";
+import { useAnim } from "../src";
 
-const readTimeScale = (value) =>  typeof value === "number" ? value : (value?.current ?? 1);
+const MAP = {
+  IDLE: "Idle_Loop",
+  WALK: "Walk_Loop",
+  RUN: "Jog_Fwd_Loop",
+  JUMP_START: "Jump_Start",
+  JUMP_IDLE: "Jump_Loop",
+  JUMP_FALL: "Jump_Loop",
+  JUMP_LAND: "Jump_Land",
+};
 
-export default function AnimatedCharacterModel(props) {
-  // Reference to previous action name
-  const prevActionNameRef = useRef("Idle_Loop");
-  const prevMixerTimeScale = useRef(-1);
-  const mixerTimeScale = useRef(1);
-  // State to control if next action can be played
-  const [canPlayNext, setCanPlayNext] = useState(true);
+const ONE_SHOT = new Set(["Jump_Start", "Jump_Land"]);
 
-  // Load the GLTF model and animations
+export default function AnimatedCharacterModel({ paused, timeScale = 1 }) {
+  const cur = useAnim((s) => s.cur);
+  const prev = useRef("IDLE");
+  const block = useRef(false);
+  const tPrev = useRef(-1);
+  const tCur = useRef(1);
+
   const { nodes, materials, animations } = useGLTF("/AnimationLibrary.glb");
   const { ref, actions, mixer } = useAnimations(animations);
-  const actionStore = useEcctrlAnimationStore((state) => state.animationState);
 
-  // Modify materials
-  materials.M_Joints.side = THREE.FrontSide;
-  materials.M_Joints.color = new THREE.Color(0x00ffff); // 0x00ffff, 0xAA0000
-  materials.M_Main.side = THREE.FrontSide;
-  materials.M_Main.color = new THREE.Color(0xdedede); // 0xDEDEDE, 0x666666
+  useEffect(() => {
+    materials.M_Joints.side = THREE.FrontSide;
+    materials.M_Joints.color = new THREE.Color(0x00ffff);
+    materials.M_Main.side = THREE.FrontSide;
+    materials.M_Main.color = new THREE.Color(0xdedede);
+  }, [materials]);
 
-  // Mapping store status to animation names in `actions`
-  const statusToActionMap = {
-    IDLE: "Idle_Loop",
-    WALK: "Walk_Loop", // Sprint_Loop, Walk_Loop, Jog_Fwd_Loop
-    RUN: "Jog_Fwd_Loop", // Jog_Fwd_Loop
-    JUMP_START: "Jump_Start",
-    JUMP_IDLE: "Jump_Loop",
-    JUMP_FALL: "Jump_Loop",
-    JUMP_LAND: "Jump_Land",
+  const fadeTo = (name, dur) => {
+    const from = actions[prev.current];
+    const to = actions[name];
+    if (!to) return;
+    if (ONE_SHOT.has(name)) {
+      block.current = true;
+      to.timeScale = 1.6;
+      to.reset().setLoop(THREE.LoopOnce, 1).play();
+      to.clampWhenFinished = true;
+      if (from) to.crossFadeFrom(from, dur);
+    } else {
+      block.current = false;
+      to.timeScale = 1;
+      to.reset().play();
+      if (from) to.crossFadeFrom(from, dur);
+    }
+    prev.current = name;
   };
 
   useEffect(() => {
-    // Prepare next action based on current store status
-    const nextActionName = statusToActionMap[actionStore];
-    const nextAction = actions[nextActionName];
-    // If no next action, exit early
-    if (!nextAction) return;
+    const name = MAP[cur];
+    if (!name || name === prev.current) return;
+    const dur = ONE_SHOT.has(name) ? 0.1 : 0.2;
+    fadeTo(name, dur * Math.max(tCur.current, 0.05));
+  }, [cur]);
 
-    const getFadeDuration = (duration) => duration * Math.max(mixerTimeScale.current, 0.05);
-
-    // Sotre the previous action name
-    const prevActionName = prevActionNameRef.current;
-
-    // Only cross fade if switching to a new animation clip
-    if (nextActionName !== prevActionName && canPlayNext) {
-      // Special setup for one-time animations (jump start, jump land, etc.)
-      if (
-        nextActionName === statusToActionMap.JUMP_START ||
-        nextActionName === statusToActionMap.JUMP_LAND
-      ) {
-        // Set canPlayNext to false to prevent immediate re-triggering
-        setCanPlayNext(false);
-        nextAction.timeScale = 1.6;
-        nextAction
-          .reset()
-          .crossFadeFrom(actions[prevActionName], getFadeDuration(0.1))
-          .setLoop(THREE.LoopOnce, 1)
-          .play();
-        nextAction.clampWhenFinished = true;
-      } else {
-        // For all other animations, allow immediate re-triggering
-        setCanPlayNext(true);
-        nextAction.timeScale = 1;
-        nextAction.reset().crossFadeFrom(actions[prevActionName], getFadeDuration(0.2)).play();
-      }
-
-      // Update the previous action name reference
-      prevActionNameRef.current = nextActionName;
-    }
-
-    if (
-      !canPlayNext &&
-      prevActionName === statusToActionMap.JUMP_START &&
-      actionStore !== "JUMP_IDLE" &&
-      actionStore !== "JUMP_START"
-    ) {
-      setCanPlayNext(true);
-    }
-
-    if (
-      !canPlayNext &&
-      prevActionName === statusToActionMap.JUMP_LAND &&
-      actionStore !== "IDLE" &&
-      actionStore !== "JUMP_LAND"
-    ) {
-      setCanPlayNext(true);
-    }
-  }, [actionStore, canPlayNext]);
-
-  // Add event listener for animation finish
   useEffect(() => {
-    // Reset canPlayNext when jump start or jump land finishes
-    const onFinished = (e) => {
-      if (
-        !canPlayNext &&
-        (e.action._clip.name === statusToActionMap.JUMP_START ||
-          e.action._clip.name === statusToActionMap.JUMP_LAND)
-      ) {
-        setCanPlayNext(true);
-      }
+    const onFinish = (e) => {
+      if (ONE_SHOT.has(e.action._clip.name)) block.current = false;
     };
-
-    // Add event listener to the mixer
-    mixer.addEventListener("finished", onFinished);
-    // Cleanup function to remove the event listener
-    return () => {
-      mixer.removeEventListener("finished", onFinished);
-    };
-  }, [canPlayNext]);
+    mixer.addEventListener("finished", onFinish);
+    return () => mixer.removeEventListener("finished", onFinish);
+  }, []);
 
   useFrame(() => {
-    const nextTimeScale = props.paused ? 0 : readTimeScale(props.timeScale ?? props.slowMotion);
-    mixerTimeScale.current = nextTimeScale;
-    if (prevMixerTimeScale.current === nextTimeScale) return;
-    mixer.timeScale = nextTimeScale;
-    prevMixerTimeScale.current = nextTimeScale;
+    const s = typeof timeScale === "number" ? timeScale : (timeScale.current ?? 1);
+    const next = paused ? 0 : s;
+    tCur.current = next;
+    if (tPrev.current !== next) {
+      mixer.timeScale = next;
+      tPrev.current = next;
+    }
   });
 
   return (
@@ -131,16 +85,14 @@ export default function AnimatedCharacterModel(props) {
           geometry={nodes.Mannequin_1.geometry}
           material={materials.M_Main}
           skeleton={nodes.Mannequin_1.skeleton}
-          castShadow
-          receiveShadow
+          castShadow receiveShadow
         />
         <skinnedMesh
           name="Mannequin_2"
           geometry={nodes.Mannequin_2.geometry}
           material={materials.M_Joints}
           skeleton={nodes.Mannequin_2.skeleton}
-          castShadow
-          receiveShadow
+          castShadow receiveShadow
         />
       </group>
       <primitive object={nodes.root} />
